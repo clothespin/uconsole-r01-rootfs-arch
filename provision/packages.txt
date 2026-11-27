@@ -1,14 +1,13 @@
-# Arch packages the image needs — the `[provision]` set plus the `[units]` set.
-# One package per line; scripts/check-execstart.sh compares unit Exec* binaries against this file
-# (and against the pacman database of a provisioned sysroot).
+# Arch packages the image installs on top of the Arch RISC-V base.
+# One package per line; `provision/provision.sh` installs exactly this list, and
+# scripts/check-execstart.sh compares the binaries board units run against it (and against the
+# pacman database of a provisioned root filesystem).
 #
-# provenance: [provision] lines are exactly `pk -S --noconfirm --needed ...` in the lab tree's
-# scripts/provision.sh, which is the only place the image's packages are installed from.
-# [units] lines are providers of a binary a shipped unit executes that provision.sh does *not*
-# install; they were installed on the device by one of the 4G/GNSS installer scripts instead.
-# They are listed here because the overlay ships the units that need them: with the overlay applied
-# and only the [provision] set installed, those units cannot start. See docs/GAPS.md (G2).
-# [helpers] lines are providers of interpreters the shipped shell/python helpers execute.
+# [provision] is the set the lab cards were built with, minus the kmscon console and its font
+# (the panel runs the kernel's console; operator's decision of 2026-11-27).
+# [units] are providers of a binary a board unit executes.
+# [helpers] are providers of commands the board's own scripts call. The lab cards had these as
+# loose files laid in by the image builder, owned by no package.
 
 # --- [provision] wireless, ssh, bluetooth, console, build -------------------------------------------------
 iwd
@@ -39,13 +38,21 @@ git
 # --- [units] ExecStart providers that provision.sh does not install --------------------------------------
 gpsd
 
-# --- [helpers] interpreters the overlay's own scripts execute --------------------------------------------
+# --- [helpers] commands the board's own scripts execute --------------------------------------------------
 python
+# gpioset: without it the 4G module cannot be powered (4g-power.sh and six other scripts)
+libgpiod
+# wifi-power.sh
+iw
+# partprobe, for the opt-in growing of the root partition
+parted
+# etc/logrotate.d/uconsole-gnss names three logs that were never rotated on the lab cards
+logrotate
 
 # Not listed, deliberately:
 #   qmicli / nft / tayga / clatd - the 4G data path is RNDIS only (module personality 1e0e:9011): the
-#                         module runs PDP, NAT and DHCP itself, so qmicli, the 464XLAT CLAT and its
-#                         nftables rules are no longer called by anything here.
-#   kmscon              - /etc/kmscon/kmscon.conf ships but no unit enables kmscon and the package is not
-#                         installed; the config is inert until both change (docs/GAPS.md, G4).
-#   linux-firmware-broadcom - does not contain the three D4 files; the firmware/ directory does.
+#                         module runs PDP, NAT and DHCP itself.
+#   kmscon, otf-commit-mono-nerd - the panel console is the kernel's (see above).
+#   linux-firmware-broadcom - does not contain the three vendor files; the board repository does.
+#   wireless-regdb      - the image builder still installs its own vendored regulatory.db; this
+#                         becomes a package when the builder stops doing that.

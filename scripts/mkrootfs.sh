@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+# Build the uConsole R-01 Arch root filesystem tarball.
+#
+#   scripts/mkrootfs.sh [--base FILE] [--fetch-base] [--kernel-pkg FILE] [--board DIR]
+#                       [--out DIR] [--scratch DIR] [--keep]
+#
+# What it does: checks the three inputs against provision/inputs.conf, assembles a build context,
+# runs provision/provision.sh inside the Arch RISC-V base under qemu-user (docker buildx, no
+# container is created and no root is needed on the host), rewrites the three files the builder
+# mounts over, and judges the result with scripts/check-rootfs.py. A tarball that fails the check
+# is not left under its final name.
+#
+# Inputs and where they are looked for:
+#   --base FILE        the Arch RISC-V base tarball ($UC_R01_BASE, else <scratch>/dl/). With
+#                      --fetch-base it is downloaded from BASE_URL when it is not there.
+#   --kernel-pkg FILE  the kernel package ($UC_R01_KERNEL_PKG, else the newest one in
+#                      uconsole-r01-kernel-arch/packaging next to this repository)
+#   --board DIR        a checkout of uconsole-r01-board ($UC_R01_BOARD, else next to this one)
+#
+# Output, in --out (default: out/): rootfs-arch-<UTC date>.tar.zst, its .sha256, the list of
+# installed package versions (.packages), the hashes of what it was built from (.inputs) and the
+# build log (.log).
+#
+# Needs: docker with buildx, and qemu-user registered for riscv64 binaries (binfmt_misc, with the
+# F flag so that it works inside the build). On Arch: qemu-user-static and
+# qemu-user-static-binfmt.
+set -euo pipefail
+
+repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+projects=${UC_R01_PROJECTS:-$(dirname "$repo")}
+scratch=${UC_R01_SCRATCH:-$projects/.scratch}
+out=$repo/out
+base=${UC_R01_BASE:-}
+kernel_pkg=${UC_R01_KERNEL_PKG:-}
+board=${UC_R01_BOARD:-$projects/uconsole-r01-board}
+fetch=0; keep=0
+say() { printf '\n== %s\n' "$*"; }
+die() { echo "mkrootfs: $*" >&2; exit 1; }
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+		--base) base=${2:?}; shift 2 ;;
+		--fetch-base) fetch=1; shift ;;
+		--kernel-pkg) kernel_pkg=${2:?}; shift 2 ;;
+		--board) board=${2:?}; shift 2 ;;
+		--out) out=${2:?}; shift 2 ;;
+		--scratch) scratch=${2:?}; shift 2 ;;
+		--keep) keep=1; shift ;;
+		-h|--help) sed -n '2,27p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+		*) die "unknown argument $1" ;;
+	esac
+done
+
+# shellcheck source=../provision/inputs.conf
+. "$repo/provision/inputs.conf"
+[ -n "$base" ] || base=$scratch/dl/$(basename "$BASE_URL")
+if [ -z "$kernel_pkg" ]; then
+	kernel_pkg=$(find "$projects/uconsole-r01-kernel-arch/packaging" -maxdepth 1 -name 'linux-uconsole-r01-*-riscv64.pkg.tar.zst' 2>/dev/null | sort | tail -1)
+fi
+
+say "inputs"
+command -v docker >/dev/null || die "docker is not installed"
+docker buildx version >/dev/null 2>&1 || die "docker has no buildx"
+b=/proc/sys/fs/binfmt_misc/qemu-riscv64
+{ [ -r "$b" ] && grep -qx enabled "$b"; } || die "qemu-user is not registered for riscv64 binaries ($b); install qemu-user-static and its binfmt registration"
+grep -q '^flags:.*F' "$b" || die "the riscv64 binfmt entry lacks the F flag, so the interpreter would not be found inside the build"
+
+if [ ! -f "$base" ] && [ "$fetch" = 1 ]; then
+	mkdir -p "$(dirname "$base")"
+	echo "   fetching $BASE_URL"
+	curl -fL --retry 3 -o "$base.part" "$BASE_URL" && mv "$base.part" "$base"
+fi
+[ -f "$base" ] || die "no base tarball at $base (give --base, or --fetch-base to download $BASE_URL)"
+base_sha=$(sha256sum "$base" | cut -d' ' -f1)
+if [ -n "${BASE_SHA256:-}" ] && [ "$base_sha" != "$BASE_SHA256" ]; then
+	die "base tarball sha256 $base_sha is not the pinned $BASE_SHA256 (empty BASE_SHA256 in provision/inputs.conf accepts any)"
+fi
+echo "   base           $base_sha  $(basename "$base")"
+
+[ -n "$kernel_pkg" ] && [ -f "$kernel_pkg" ] || die "no kernel package (give --kernel-pkg)"
+kernel_sha=$(sha256sum "$kernel_pkg" | cut -d' ' -f1)
+[ "$kernel_sha" = "$KERNEL_PKG_SHA256" ] || die "kernel package sha256 $kernel_sha is not the pinned $KERNEL_PKG_SHA256"
+echo "   kernel package $kernel_sha  $(basename "$kernel_pkg")"
+
+[ -f "$board/files.sha256" ] || die "no board checkout at $board (give --board)"
+board_sha=$(sha256sum "$board/files.sha256" | cut -d' ' -f1)
+[ "$board_sha" = "$BOARD_MANIFEST_SHA256" ] || die "board manifest sha256 $board_sha is not the pinned $BOARD_MANIFEST_SHA256"
+board_commit=$(git -C "$board" rev-parse HEAD 2>/dev/null || echo unknown)
+[ -z "$(git -C "$board" status --porcelain 2>/dev/null)" ] || die "the board checkout has uncommitted changes; its manifest would not describe what is built"
+echo "   board files    $board_sha  files.sha256 at ${board_commit:0:12}"
+
+mkdir -p "$scratch" "$out"
+ctx=$(mktemp -d "$scratch/mkrootfs.XXXXXX")
+cleanup() { [ "$keep" = 1 ] && echo "mkrootfs: build context kept: $ctx" || rm -rf "$ctx"; }
+trap cleanup EXIT
+
+say "build context"
+zstd -dcq "$base" > "$ctx/base.tar"
+mkdir -p "$ctx/provision/board"
+cp "$repo/provision/provision.sh" "$repo/provision/packages.txt" "$repo/provision/accounts.conf" "$ctx/provision/"
+cp "$kernel_pkg" "$ctx/provision/kernel.pkg.tar.zst"
+printf '%s\n' "$HOSTNAME_DEFAULT" > "$ctx/provision/hostname"
+# the board files as git has them: what the manifest describes, and nothing that is merely lying
+# in the checkout
+git -C "$board" archive HEAD overlay firmware files.sha256 scripts/apply-overlay.sh | tar -x -C "$ctx/provision/board"
+cp "$repo/provision/Dockerfile" "$ctx/Dockerfile"
+du -sh "$ctx" | sed 's/^/   /'
+
+stamp=$(date -u +%Y%m%d)
+name=rootfs-arch-$stamp
+log=$out/$name.log
+say "provisioning under qemu-user (log: $log)"
+if ! docker buildx build --platform linux/riscv64 --no-cache --progress=plain \
+		--output "type=tar,dest=$ctx/rootfs.raw.tar" "$ctx" > "$log" 2>&1; then
+	tail -30 "$log" >&2
+	die "the provisioning step failed (see $log)"
+fi
+grep -E '^#[0-9]+ [0-9.]+ (== |provision: )' "$log" | sed -E 's/^#[0-9]+ [0-9.]+ /   /' | tail -40
+
+say "export"
+python3 "$repo/scripts/fix-rootfs-tar.py" "$ctx/rootfs.raw.tar" --hostname "$HOSTNAME_DEFAULT" > "$ctx/rootfs.tar"
+rm -f "$ctx/rootfs.raw.tar"
+
+say "check"
+if ! python3 "$repo/scripts/check-rootfs.py" "$ctx/rootfs.tar" --board "$board" \
+		--packages "$repo/provision/packages.txt" --list-packages "$out/$name.packages"; then
+	keep=1
+	die "the root filesystem failed its check; it was not written to $out"
+fi
+
+zstd -T0 -10 -q -f "$ctx/rootfs.tar" -o "$out/$name.tar.zst"
+( cd "$out" && sha256sum "$name.tar.zst" > "$name.tar.zst.sha256" )
+{
+	echo "# what $name.tar.zst was built from"
+	echo "base           $base_sha  $BASE_URL"
+	echo "kernel package $kernel_sha  $(basename "$kernel_pkg")"
+	echo "board files    $board_sha  uconsole-r01-board ${board_commit}"
+	echo "rootfs-arch    $(git -C "$repo" rev-parse HEAD 2>/dev/null || echo unknown)$([ -z "$(git -C "$repo" status --porcelain 2>/dev/null)" ] || echo ' (with uncommitted changes)')"
+	echo "built          $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+} > "$out/$name.inputs"
+say "done"
+echo "   $out/$name.tar.zst  $(du -h "$out/$name.tar.zst" | cut -f1)  sha256 $(cut -c1-16 "$out/$name.tar.zst.sha256")…"
+echo "   $(wc -l < "$out/$name.packages") packages listed in $name.packages"
