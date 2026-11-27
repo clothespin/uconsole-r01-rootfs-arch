@@ -1,0 +1,70 @@
+name: ci
+
+# What runs today: `lint` and `tests`. `provision`, `boot-qemu` and `release` are present but
+# disabled with `if: ${{ false }}`: a job with no body must not report green, because a green run
+# means the job's stated assertion and nothing more. They need the provisioner, which does not
+# exist yet.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: shellcheck (this repository's own scripts)
+        run: |
+          set -eu
+          shellcheck -S warning scripts/*.sh tests/*.sh
+
+  tests:
+    needs: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: The board files this root filesystem is built with
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/uconsole-r01-board
+          path: board
+      - name: tests/run-tests.sh
+        run: |
+          set -eu
+          # No provisioned root filesystem on a runner yet: T1 runs the board files' own half and
+          # reports the package half as skipped.
+          tests/run-tests.sh --board "$PWD/board"
+
+  provision:
+    # TODO: the provisioner in a container, riscv64 userspace under qemu-user: Arch RISC-V base,
+    # provision/packages.txt, the kernel package, the board files at their pin, the accounts;
+    # output rootfs-arch-<date>.tar.zst and the list of resolved package versions. Reusable
+    # (workflow_call) so the image repository's nightly can call it.
+    if: ${{ false }}
+    needs: [lint, tests]
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo 'not implemented (the provisioner does not exist)'
+
+  boot-qemu:
+    # TODO: boot that tarball with the kernel package under QEMU -M virt; fail unless the system
+    # reaches multi-user with no failed unit.
+    if: ${{ false }}
+    needs: provision
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo 'not implemented (no tarball until provision runs)'
+
+  release:
+    # TODO: attach the tarball, its sha256 and the resolved package list to a release.
+    if: ${{ false }}
+    needs: [provision, boot-qemu]
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo 'not implemented (no artifact until provision runs)'

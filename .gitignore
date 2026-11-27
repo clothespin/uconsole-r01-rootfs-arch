@@ -1,0 +1,7 @@
+# build products of the provisioner: never tracked
+/out/
+/work/
+*.tar.zst
+*.pkg.tar.zst
+.scratch/
+__pycache__/

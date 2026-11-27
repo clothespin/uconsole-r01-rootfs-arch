@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
-# Check that every binary a shipped unit names is provided — by this overlay, or by a package the
-# image is supposed to install.
+# Check that every binary a board unit names is provided — by the board files themselves, or by a
+# package this repository installs.
 #
-#   scripts/check-execstart.sh [--sysroot <dir>] [--packages <file>]
+#   scripts/check-execstart.sh [--board <uconsole-r01-board checkout>] [--sysroot <dir>] [--packages <file>]
+#
+# --board (or $UC_R01_BOARD, else `uconsole-r01-board` next to this repository) is the checkout of
+# the shared board-support repository; its overlay/ holds the units and the helpers they run.
 #
 # A path counts as provided if the overlay carries it, or if the sysroot's pacman database gives it
 # an owner named in provision/packages.txt (what the image must install) or in
@@ -21,17 +24,21 @@
 set -euo pipefail
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+board=${UC_R01_BOARD:-$(dirname "$repo")/uconsole-r01-board}
 sysroot=""
 packages="$repo/provision/packages.txt"
 while [ $# -gt 0 ]; do
   case "$1" in
+    --board) board=${2:?}; shift 2 ;;
     --sysroot) sysroot=${2:?}; shift 2 ;;
     --packages) packages=${2:?}; shift 2 ;;
-    -h|--help) sed -n '2,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,21p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "check-execstart: unknown argument $1" >&2; exit 64 ;;
   esac
 done
 [ -f "$packages" ] || { echo "check-execstart: no package list at $packages" >&2; exit 66; }
+[ -d "$board/overlay/etc/systemd/system" ] || {
+  echo "check-execstart: no board files at $board (give --board, or set UC_R01_BOARD)" >&2; exit 66; }
 
 pkg_names=$(grep -v '^\s*#' "$packages" | awk 'NF {print $1}' | sort -u)
 lock=${packages%/*}/packages.lock
@@ -53,14 +60,14 @@ owner_of() {
   return 1
 }
 
-overlay_has() { [ -f "$repo/overlay$1" ] || [ -L "$repo/overlay$1" ]; }
+overlay_has() { [ -f "$board/overlay$1" ] || [ -L "$board/overlay$1" ]; }
 
 gaps=0
 printf '%-44s %-34s %s\n' UNIT PATH PROVIDED-BY
 printf '%-44s %-34s %s\n' '----' '----' '-----------'
 
 while IFS= read -r -d '' unit; do
-  rel=${unit#"$repo"/overlay/}
+  rel=${unit#"$board"/overlay/}
   while IFS= read -r line; do
     value=${line#*=}
     value=${value#-}                      # systemd's "ignore failure" prefix
@@ -97,7 +104,7 @@ while IFS= read -r -d '' unit; do
       fi
     done
   done < <(grep -E '^Exec[A-Za-z]*=' "$unit")
-done < <(find "$repo/overlay/etc/systemd/system" -type f \
+done < <(find "$board/overlay/etc/systemd/system" -type f \
            \( -name '*.service' -o -name '*.conf' \) -print0 | sort -z)
 
 echo
