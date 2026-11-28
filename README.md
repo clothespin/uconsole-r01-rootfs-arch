@@ -38,7 +38,7 @@ scripts/mkrootfs.sh [--base FILE | --fetch-base] [--kernel-pkg FILE] [--board DI
 ```
 
 Docker with buildx and qemu-user registered for riscv64 binaries with the F flag (on Arch:
-`qemu-user-static` and `qemu-user-static-binfmt`) are needed. Root is not: the build runs as one
+`qemu-user-static` and `qemu-user-static-binfmt`) are needed. Root on the host is not: the build runs as one
 step inside the base and the result leaves the builder as a tar, so no container is ever created
 from it.
 
@@ -124,9 +124,9 @@ File capabilities, ACLs, hard links and setuid bits survive the export (in the t
 
 It took four runs. The first stopped because `zstd` silently skips an input that is a symbolic
 link. The second built everything and failed its own check on `iproute`, which is a name
-`iproute2` provides and not a package. The third produced a tarball and an image built from it;
-the image builder's verifier failed that image on `/root/.ssh`, an empty directory that the Arch
-RISC-V base ships. The fourth is the one described here.
+`iproute2` provides and not a package. The third produced a tarball; an image built from it failed
+the image builder's verifier on `/root/.ssh`, an empty directory that the Arch RISC-V base
+ships. The fourth is the one described here.
 
 ## On the board
 

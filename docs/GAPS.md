@@ -8,11 +8,11 @@ Each entry is seen while writing and first-running the provisioner (2026-11-27/2
 
 ## G2 - kernel package depends on `initramfs`, nothing here provides one
 
-`linux-uconsole-r01` has `depend = initramfs` (inherited from Arch kernel packaging). Image boots without initramfs, so `provision.sh` installs it with `--assume-installed initramfs=1` (rather than pull in mkinitcpio and build an image nothing loads). On the card `pacman -Dk` will report the dependency as unsatisfied. One line in the kernel PKGBUILD at its next build.
+`linux-uconsole-r01` has `depend = initramfs` (inherited from Arch kernel packaging). Image boots without initramfs, so `provision.sh` installs it with `--assume-installed initramfs=1` (rather than pull in mkinitcpio and build an image nothing loads). On the card `pacman -Dk` will report the dependency as unsatisfied. The fix is one line in the kernel PKGBUILD at its next build.
 
 ## G3 - `regulatory.db` from the image builder, not a package
 
-`wireless-regdb` not in `packages.txt`: image builder still installs its own vendored copy into `/usr/lib/firmware` and overlaying one would leave the pacman database describing a file that isn't on disk. Package in here when the builder's copy goes out.
+`wireless-regdb` not in `packages.txt`: image builder still installs its own vendored copy into `/usr/lib/firmware` and overlaying one would leave the pacman database describing a file other than the one on disk. Package in here when the builder's copy goes out.
 
 ## G4 - until the first login, default password works for anyone who can reach the port
 
@@ -24,7 +24,7 @@ Image builder's first-boot unit installs `authorized_keys` for root from p2. An 
 
 ## G6 - default image carries a compiler
 
-`packages.txt` is what the lab cards were built with and includes `base-devel` and `git` (`/usr/lib` is 1328 MiB of the first tarball's 1932). Whether a handheld's default image should carry a toolchain is a product decision not yet made.
+`packages.txt` is what the lab cards were built with and includes `base-devel` and `git` (`/usr/lib` is 1328 MiB of the first tarball's 1932 MiB). Whether a handheld's default image should carry a toolchain is a product decision not yet made.
 
 ## G7 - closed 2026-11-28 (booted on the board)
 
