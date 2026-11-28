@@ -1,57 +1,31 @@
 # Gaps: what this root filesystem does, knowingly, that it should not do forever
 
-Each entry is something that was seen while the provisioner was written and first run
-(2026-11-27/28), what it means, and what would close it. None of them stops a card from booting.
+Each entry is seen while writing and first-running the provisioner (2026-11-27/28), what it means and what closes it. None stops a card booting.
 
-## G1 - closed 2026-11-28: each card makes its own pacman keyring
+## G1 - closed 2026-11-28 (each card makes its own pacman keyring)
 
-`provision.sh` still needs a keyring to install packages, but removes `/etc/pacman.d/gnupg` at the
-end, and `uconsole-pacman-keyring.service` runs `pacman-key --init` and `--populate` on the card's
-first boot (it skips itself once `trustdb.gpg` exists). Before, every card flashed from one image
-shared one locally generated master key, private half included, and no two builds of the keyring
-were the same bytes. The first boot now pays for a key generation and a `--populate` on one
-1 GHz core; how long that takes on the board is not measured yet.
+`provision.sh` requires a keyring to install packages but removes `/etc/pacman.d/gnupg` at the end; `uconsole-pacman-keyring.service` runs `pacman-key --init` and `--populate` on the card's first boot (skipping if `trustdb.gpg` exists). Previously, all cards flashed from one image shared a locally-generated master key (private half included) and no two builds of the keyring had the same bytes. First boot will now cost a key generation and `--populate` on a 1GHz core (how long on the board unmeasured).
 
-## G2 - the kernel package depends on `initramfs`, and nothing here provides one
+## G2 - kernel package depends on `initramfs`, nothing here provides one
 
-`linux-uconsole-r01` declares `depend = initramfs` (inherited from Arch's kernel packaging). The
-image boots without an initramfs, so `provision.sh` installs the package with
-`--assume-installed initramfs=1` instead of pulling in mkinitcpio and building an image nothing
-loads. On the card `pacman -Dk` will report the dependency as unsatisfied. The fix is one line in
-the kernel's PKGBUILD at its next build.
+`linux-uconsole-r01` has `depend = initramfs` (inherited from Arch kernel packaging). Image boots without initramfs, so `provision.sh` installs it with `--assume-installed initramfs=1` (rather than pull in mkinitcpio and build an image nothing loads). On the card `pacman -Dk` will report the dependency as unsatisfied. One line in the kernel PKGBUILD at its next build.
 
-## G3 - `regulatory.db` comes from the image builder, not from a package
+## G3 - `regulatory.db` from the image builder, not a package
 
-`wireless-regdb` is not in `packages.txt`: the image builder still installs its own vendored copy
-into `/usr/lib/firmware`, and laying one over the other would leave pacman's database describing
-a file that is not the one on disk. The package goes in here when the builder's copy goes out.
+`wireless-regdb` not in `packages.txt`: image builder still installs its own vendored copy into `/usr/lib/firmware` and overlaying one would leave the pacman database describing a file that isn't on disk. Package in here when the builder's copy goes out.
 
-## G4 - until the first login, the default password works for anyone who can reach the port
+## G4 - until the first login, default password works for anyone who can reach the port
 
-The two accounts have public default passwords that are marked expired (`accounts.conf`). Root
-cannot log in over SSH with a password, but the user can, and that user has sudo without a
-password. So between the moment a fresh card joins a network and the moment its owner logs in for
-the first time, anybody on that network can become the owner. A fresh card joins no network by
-itself - it ships no Wi-Fi profile - which makes the window "between `iwctl` and the first
-`passwd`" in practice. The order that avoids it: log in on the panel first, then join the network.
+The two accounts have public default passwords (expired) (`accounts.conf`). Root can't login over SSH with a password but the user can and the user has sudo without a password. Between a fresh card joining a network and its owner logging in for the first time anybody on the network can become the owner. Fresh card joins no network by itself (no Wi-Fi profile), so in practice the window is between `iwctl` and first `passwd`. Order that avoids it: login on panel first, then join the network.
 
-## G5 - a key on p2 does not spare the first interactive login
+## G5 - a key on p2 doesn't spare first interactive login
 
-The image builder's first-boot unit installs `authorized_keys` for root from p2. A password that is
-expired is expected to be demanded by PAM's account check even when the login itself was by key,
-and a non-interactive `ssh host command` cannot answer that. Still not measured: on the first card
-(2026-11-28) the key was installed as expected, but the first login was the interactive one over
-the USB console, which set the new password, and SSH with the key came after it, so the order
-this gap is about was not tried. If it holds, "flash, drop a key on p2, script the rest" needs one
-interactive login first.
+Image builder's first-boot unit installs `authorized_keys` for root from p2. An expired password is expected to be demanded by PAM account check even if the login itself was by key (and a non-interactive `ssh host command` can't answer). Unmeasured: first card (2026-11-28) had key installed as expected but first login was the interactive one over USB console (which set the new password) and SSH with the key was after that (the order this gap is about not tried). If true "flash, key on p2, script the rest" requires one interactive login first.
 
-## G6 - the default image carries a compiler
+## G6 - default image carries a compiler
 
-`packages.txt` is the set the lab cards were built with, and that set includes `base-devel` and
-`git`: `/usr/lib` is 1328 MiB of the first tarball's 1932 MiB. Whether a handheld's default image
-should carry a toolchain is a product decision that has not been taken.
+`packages.txt` is what the lab cards were built with and includes `base-devel` and `git` (`/usr/lib` is 1328 MiB of the first tarball's 1932). Whether a handheld's default image should carry a toolchain is a product decision not yet made.
 
-## G7 - closed 2026-11-28: it has booted on the board
+## G7 - closed 2026-11-28 (booted on the board)
 
-An image built from this repository's tarball ran on the lab board from a fresh card and passed
-the lab's acceptance script, 38 rows, none failed (README, "On the board").
+Image built from this repository's tarball ran on the lab board from a fresh card, passed the lab's acceptance script, 38 rows none failed (README, "On the board").
