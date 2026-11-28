@@ -43,8 +43,11 @@ itself - it ships no Wi-Fi profile - which makes the window "between `iwctl` and
 
 The image builder's first-boot unit installs `authorized_keys` for root from p2. A password that is
 expired is expected to be demanded by PAM's account check even when the login itself was by key,
-and a non-interactive `ssh host command` cannot answer that. Not measured on a card yet. If it
-holds, "flash, drop a key on p2, script the rest" needs one interactive login first.
+and a non-interactive `ssh host command` cannot answer that. Still not measured: on the first card
+(2026-11-28) the key was installed as expected, but the first login was the interactive one over
+the USB console, which set the new password, and SSH with the key came after it, so the order
+this gap is about was not tried. If it holds, "flash, drop a key on p2, script the rest" needs one
+interactive login first.
 
 ## G6 - the default image carries a compiler
 
@@ -52,7 +55,7 @@ holds, "flash, drop a key on p2, script the rest" needs one interactive login fi
 `git`: `/usr/lib` is 1328 MiB of the first tarball's 1932 MiB. Whether a handheld's default image
 should carry a toolchain is a product decision that has not been taken.
 
-## G7 - nothing here has booted on the board
+## G7 - closed 2026-11-28: it has booted on the board
 
-The first tarball passed `scripts/check-rootfs.py` and the ExecStart check. Booting it is the
-image repository's test in QEMU and the operator's on a card.
+An image built from this repository's tarball ran on the lab board from a fresh card and passed
+the lab's acceptance script, 38 rows, none failed (README, "On the board").

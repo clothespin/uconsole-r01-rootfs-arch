@@ -93,6 +93,14 @@ link. The second built everything and failed its own check on `iproute`, which i
 and the image builder's verifier failed that image on `/root/.ssh`, an empty directory the Arch
 RISC-V base ships. The fourth is the one described here.
 
+## On the board
+
+An image built from a tarball of this repository (2026-11-28, board files `6f6dc8d`'s
+predecessor) was written to a fresh card and booted on the lab board on 2026-11-28: the first
+login demanded a new password, root's key came from p2, the system was `running` with no failed
+unit, and the lab's acceptance script passed 38 rows, none failed, including the 4G cycle (lab
+notes, not published).
+
 ## Tests
 
 ```
@@ -106,13 +114,13 @@ tree the package half is skipped and says so: 1 passed, 1 skipped.
 
 ## What is not here yet
 
-- **A boot on the board.** An image built from this tarball boots in QEMU (the image
-  repository's `tests/qemu-boot.py`); nothing built here has started on the board. See
-  `docs/GAPS.md`.
 - **Arch packaging of the board files and a package repository.** Installed systems are to update
   with `pacman -Syu`; until that exists the image builder lays the board files itself.
-- **A CI run.** `.github/workflows/ci.yml` has the jobs; the ones that build and boot are switched
-  off until this repository has a remote to run them on.
+- **Provisioning in this repository's own CI.** `ci.yml` runs `lint` and `tests` on every push
+  (T1 reads the board files with a read-only deploy key while both repositories are private); its
+  `provision` and `boot-qemu` jobs stay off. A root filesystem is built in CI by
+  `uconsole-r01-image`'s `pipeline.yml`, which runs `scripts/mkrootfs.sh` with the kernel package
+  it has just built and then builds, verifies and boots the image, started by hand.
 
 ## History
 
