@@ -62,8 +62,21 @@ Two builds in a row from the same inputs gave identical tarballs, and so did the
 GitHub's runner and a build on the build host from the same commits at the same time (uncompressed
 tar `5e51a539…`). "The same inputs" includes the
 packages: a build installs whatever the Arch RISC-V repository carries that day, and that
-repository keeps no dated snapshots, so rebuilding a past tarball needs the package files it was
-built from. Keeping them is not done yet.
+repository keeps no dated snapshots. So every build records the package files it is made of:
+`.package-files.tar` beside the tarball holds each installed package that a repository has (205 in
+the build of 2026-11-28, 370 MB) with its detached signature, as the repository serves them. A
+rebuild installs from those files alone:
+
+```
+scripts/mkrootfs.sh --from-packages rootfs-arch-<date>.package-files.tar [--base <that build's base>]
+```
+
+The provisioner makes them a local repository, signatures beside the packages as the Arch RISC-V
+repository has them, and runs its usual steps against it. Measured 2026-11-28: a build from the
+repository and a rebuild from its recorded files, same commits, base, kernel and board files -
+uncompressed tar `27dd3967…`, tarball `93eee181…`, and the rebuild's own recorded files, all
+identical. A nightly that is published keeps its `.package-files.tar` and its base tarball, so it
+can be rebuilt after the repository has moved on.
 
 ## What the provisioner does, and refuses
 

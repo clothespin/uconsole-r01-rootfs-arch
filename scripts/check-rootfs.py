@@ -155,7 +155,7 @@ def main():
     telnet = [n for n in names if re.search(r"(^|/)telnet[^/]*\.(service|socket)$", n)]
     rootlogin = [n for n, d in small.items() if n.startswith("etc/ssh/sshd_config") and re.search(rb"(?im)^\s*PermitRootLogin\s+yes", d)]
     wifi = [n for n in names if re.fullmatch(r"var/lib/iwd/[^/]+\.(psk|open|8021x)", n)]
-    leftovers = [n for n in names if n == ".dockerenv" or n.split("/")[0] == "provision"]
+    leftovers = [n for n in names if n == ".dockerenv" or n.split("/")[0] in ("provision", "r01-package-snapshot")]
     keys = [n for n in names if re.fullmatch(r"(root|home/[^/]+)/\.ssh(/.*)?", n)]
     cache = [n for n in names if n.startswith("var/cache/pacman/pkg/") and names[n][0] == "file"]
     bad = hostkeys + autologin + telnet + rootlogin + wifi + leftovers + cache[:3] + keys

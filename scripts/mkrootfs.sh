@@ -2,7 +2,7 @@
 # Build the uConsole R-01 Arch root filesystem tarball.
 #
 #   scripts/mkrootfs.sh [--base FILE] [--fetch-base] [--kernel-pkg FILE] [--board DIR]
-#                       [--out DIR] [--scratch DIR] [--keep]
+#                       [--from-packages FILE] [--out DIR] [--scratch DIR] [--keep]
 #
 # What it does: checks the three inputs against provision/inputs.conf, assembles a build context,
 # runs provision/provision.sh inside the Arch RISC-V base under qemu-user (docker buildx, no
@@ -16,10 +16,16 @@
 #   --kernel-pkg FILE  the kernel package ($UC_R01_KERNEL_PKG, else the newest one in
 #                      uconsole-r01-kernel-arch/packaging next to this repository)
 #   --board DIR        a checkout of uconsole-r01-board ($UC_R01_BOARD, else next to this one)
+#   --from-packages FILE
+#                      a rebuild: install from the package files an earlier build recorded (its
+#                      .package-files.tar) instead of from the Arch RISC-V repository, which keeps
+#                      no history.  With that build's commits, base, kernel and board files, the
+#                      tarball is the same bytes.
 #
 # Output, in --out (default: out/): rootfs-arch-<UTC date>.tar.zst, its .sha256, the list of
-# installed package versions (.packages), the hashes of what it was built from (.inputs) and the
-# build log (.log).
+# installed package versions (.packages), the package files themselves with their signatures
+# (.package-files.tar - what a rebuild needs, and what a published release keeps), the hashes of
+# what it was built from (.inputs) and the build log (.log).
 #
 # Needs: docker with buildx, and qemu-user registered for riscv64 binaries (binfmt_misc, with the
 # F flag so that it works inside the build). On Arch: qemu-user-static and
@@ -33,7 +39,7 @@ out=$repo/out
 base=${UC_R01_BASE:-}
 kernel_pkg=${UC_R01_KERNEL_PKG:-}
 board=${UC_R01_BOARD:-$projects/uconsole-r01-board}
-fetch=0; keep=0
+fetch=0; keep=0; from_packages=""
 say() { printf '\n== %s\n' "$*"; }
 die() { echo "mkrootfs: $*" >&2; exit 1; }
 
@@ -43,6 +49,7 @@ while [ $# -gt 0 ]; do
 		--fetch-base) fetch=1; shift ;;
 		--kernel-pkg) kernel_pkg=${2:?}; shift 2 ;;
 		--board) board=${2:?}; shift 2 ;;
+		--from-packages) from_packages=${2:?}; shift 2 ;;
 		--out) out=${2:?}; shift 2 ;;
 		--scratch) scratch=${2:?}; shift 2 ;;
 		--keep) keep=1; shift ;;
@@ -122,6 +129,13 @@ printf '%s\n' "$HOSTNAME_DEFAULT" > "$ctx/provision/hostname"
 # the board files as git has them: what the manifest describes, and nothing that is merely lying
 # in the checkout
 git -C "$board" archive HEAD overlay firmware files.sha256 scripts/apply-overlay.sh | tar -x -C "$ctx/provision/board"
+if [ -n "$from_packages" ]; then
+	[ -f "$from_packages" ] || die "no package file archive at $from_packages"
+	mkdir -p "$ctx/provision/snapshot"
+	tar -x -C "$ctx/provision/snapshot" -f "$from_packages"
+	from_sha=$(sha256sum "$from_packages" | cut -d' ' -f1)
+	echo "   a rebuild, from $(find "$ctx/provision/snapshot" -name '*.pkg.tar.*' ! -name '*.sig' | wc -l) recorded package files ($from_sha)"
+fi
 cp "$repo/provision/Dockerfile" "$ctx/Dockerfile"
 du -sh "$ctx" | sed 's/^/   /'
 
@@ -144,16 +158,8 @@ say "export, in the pinned container ($ARCH_IMAGE, Arch archive $ARCH_ARCHIVE_DA
 mkdir -p "$repo/.cache/pacman-pkg"
 docker run --rm -e ARCH_ARCHIVE_DATE="$ARCH_ARCHIVE_DATE" \
 	-v "$ctx:$ctx" -v "$repo:$repo:ro" -v "$repo/.cache/pacman-pkg:/var/cache/pacman/pkg" \
-	"$ARCH_IMAGE" bash -c '
-		set -euo pipefail
-		echo "Server = https://archive.archlinux.org/repos/$ARCH_ARCHIVE_DATE/\$repo/os/\$arch" > /etc/pacman.d/mirrorlist
-		pacman -Syyuu --noconfirm --needed python zstd >/dev/null
-		python3 "$1/scripts/fix-rootfs-tar.py" "$2/rootfs.raw.tar" --hostname "$3" --source-date-epoch "$4" > "$2/rootfs.tar"
-		zstd -T1 -10 -q -f "$2/rootfs.tar" -o "$2/rootfs.tar.zst"
-		echo "   $(python3 --version), $(zstd --version | cut -d, -f1)"
-		chown "$5" "$2/rootfs.tar" "$2/rootfs.tar.zst"
-		chown -R "$5" /var/cache/pacman/pkg' \
-	_ "$repo" "$ctx" "$HOSTNAME_DEFAULT" "$SOURCE_DATE_EPOCH" "$(id -u):$(id -g)" 2>&1 | sed 's/^fix-rootfs-tar:/   fix-rootfs-tar:/'
+	"$ARCH_IMAGE" bash "$repo/scripts/export-in-container.sh" \
+	"$repo" "$ctx" "$HOSTNAME_DEFAULT" "$SOURCE_DATE_EPOCH" "$(id -u):$(id -g)" 2>&1 | sed 's/^fix-rootfs-tar:/   fix-rootfs-tar:/'
 [ -s "$ctx/rootfs.tar.zst" ] || die "the export step produced no tarball"
 rm -f "$ctx/rootfs.raw.tar"
 
@@ -166,6 +172,9 @@ fi
 
 tar_sha=$(sha256sum "$ctx/rootfs.tar" | cut -d' ' -f1)
 mv "$ctx/rootfs.tar.zst" "$out/$name.tar.zst"
+mv "$ctx/package-files.tar" "$out/$name.package-files.tar"
+pf_sha=$(sha256sum "$out/$name.package-files.tar" | cut -d' ' -f1)
+pf_count=$(tar -tf "$out/$name.package-files.tar" | grep -vc '\.sig$' || true)
 ( cd "$out" && sha256sum "$name.tar.zst" > "$name.tar.zst.sha256" )
 {
 	echo "# what $name.tar.zst was built from"
@@ -175,6 +184,8 @@ mv "$ctx/rootfs.tar.zst" "$out/$name.tar.zst"
 	echo "rootfs-arch    $(git -C "$repo" rev-parse HEAD 2>/dev/null || echo unknown)$([ -z "$(git -C "$repo" status --porcelain 2>/dev/null)" ] || echo ' (with uncommitted changes)')"
 	echo "source date    $SOURCE_DATE_EPOCH ($(date -u -d "@$SOURCE_DATE_EPOCH" +%Y-%m-%dT%H:%M:%SZ), from $sde_from)"
 	echo "tar sha256     $tar_sha  (the uncompressed tar: the hash two builds of the same inputs share)"
+	echo "package files  $pf_sha  $name.package-files.tar ($pf_count packages with their signatures)"
+	[ -z "$from_packages" ] || echo "rebuilt from   $from_sha  $(basename "$from_packages")"
 	echo "built          $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 } > "$out/$name.inputs"
 say "done"

@@ -44,15 +44,37 @@ export SOURCE_DATE_EPOCH
 # the kernel the image ships has Landlock.
 # Scriptlets and hooks that want a running systemd fail here and make pacman exit non-zero; that
 # is reported, and what matters is verified explicitly after each step.
+PACMAN_CONF=()
 pk() {
 	local rc=0
-	pacman --noconfirm --disable-sandbox "$@" || rc=$?
+	pacman "${PACMAN_CONF[@]}" --noconfirm --disable-sandbox "$@" || rc=$?
 	[ "$rc" -eq 0 ] || echo "provision: pacman $1 exited $rc (verified below)"
 }
 
 say "keyring"
 pacman-key --init
 pacman-key --populate archlinux
+
+# A rebuild (scripts/mkrootfs.sh --from-packages): the packages come from the files an earlier build
+# recorded, not from the Arch RISC-V repository, which keeps no history.  They become a local
+# repository, and every pacman call below uses a configuration that knows only it - same packages,
+# same groups, same checks, so the same result.  /etc/pacman.conf is not touched.  The signatures
+# stay detached beside the packages, as the Arch RISC-V repository serves them: embedded in the
+# database, pacman validates by signature alone and records "pgp" where the first build recorded
+# "sha256 + pgp" (measured 2026-11-28, 134 entries of pacman's database differed).  And the base's
+# own sync databases go first: they date from the base, and pacman would judge by them which
+# installed packages a repository has (it judged openssl-3, newer than the base, foreign).
+if [ -d "$P/snapshot" ]; then
+	say "a rebuild: packages from the recorded files only"
+	rm -f /var/lib/pacman/sync/*
+	mapfile -t snapfiles < <(find "$P/snapshot" -maxdepth 1 -name '*.pkg.tar.*' ! -name '*.sig' | sort)
+	[ "${#snapfiles[@]}" -gt 0 ] || die "$P/snapshot holds no package files"
+	repo-add -q "$P/snapshot/r01-snapshot.db.tar.gz" "${snapfiles[@]}" >/dev/null
+	awk '/^\[/ && $0 != "[options]" {exit} {print}' /etc/pacman.conf > "$P/pacman.conf"
+	printf '\n[r01-snapshot]\nSigLevel = Required DatabaseOptional\nServer = file://%s/snapshot\n' "$P" >> "$P/pacman.conf"
+	PACMAN_CONF=(--config "$P/pacman.conf")
+	echo "provision: ${#snapfiles[@]} recorded package files, as the only repository"
+fi
 
 say "full upgrade of the base (the tarball is older than the repository)"
 pk -Syu --needed
@@ -121,6 +143,48 @@ systemctl enable "${enable[@]}"
 for u in "${enable[@]}"; do
 	[ "$(systemctl is-enabled "$u" 2>/dev/null)" = enabled ] || die "$u is not enabled"
 done
+
+say "the package files this root filesystem is made of"
+# Every installed package that a repository has - the base tarball's included, which pacman fetches
+# again - goes with its signature into a directory the export splits off: the files a rebuild needs,
+# since the repository keeps no history.  A package no
+# repository has is listed, not recorded; the kernel is one, and comes from its own pinned file.
+mapfile -t native < <(pacman "${PACMAN_CONF[@]}" -Qqn)
+pk -Sw "${native[@]}"
+snap=/r01-package-snapshot
+rm -rf "$snap" && mkdir -p "$snap"
+declare -A pkgfile=() pkgsig=()
+while IFS=$'\t' read -r n v f s; do
+	pkgfile["$n $v"]=$f
+	pkgsig["$n $v"]=$s
+done < <(for db in /var/lib/pacman/sync/*.db; do bsdtar -xOf "$db"; done | awk '
+	function flush() { if (name != "") print name "\t" ver "\t" fn "\t" sig; name = ver = fn = sig = "" }
+	/^%FILENAME%$/ { flush(); key = $0; next }
+	/^%[A-Z0-9]+%$/ { key = $0; next }
+	$0 == "" { key = ""; next }
+	key == "%FILENAME%" { fn = $0 } key == "%NAME%" { name = $0 } key == "%VERSION%" { ver = $0 } key == "%PGPSIG%" { sig = $0 }
+	END { flush() }')
+recorded=0 unsigned="" absent=""
+while read -r n v; do
+	f=${pkgfile["$n $v"]:-}
+	if [ -z "$f" ] || [ ! -f "/var/cache/pacman/pkg/$f" ]; then absent="$absent $n"; continue; fi
+	cp "/var/cache/pacman/pkg/$f" "$snap/"
+	# The Arch RISC-V repository signs each package with a detached .sig beside it, which pacman
+	# fetched into its cache and verified (2026-11-28: no signature in its databases, "sha256 + pgp"
+	# recorded for every package it installed).  A rebuild's local repository carries them in its
+	# database instead, so that is where they are found the second time.
+	if [ -s "/var/cache/pacman/pkg/$f.sig" ]; then
+		cp "/var/cache/pacman/pkg/$f.sig" "$snap/"
+	elif [ -n "${pkgsig["$n $v"]:-}" ]; then
+		printf '%s' "${pkgsig["$n $v"]}" | base64 -d > "$snap/$f.sig"
+	else
+		unsigned="$unsigned $n"
+	fi
+	recorded=$((recorded + 1))
+done < <(pacman "${PACMAN_CONF[@]}" -Qn)
+[ -z "$absent" ] || die "installed packages whose files are not in the cache:$absent"
+[ -z "$unsigned" ] || die "packages without a signature in their repository database:$unsigned"
+echo "provision: $recorded package files recorded with their signatures; not from a repository: $(pacman "${PACMAN_CONF[@]}" -Qqm | tr '\n' ' ')"
 
 say "nothing that belongs to one machine, nothing left over from the build"
 # Host keys are made on the card's first boot (sshd.service wants sshdgenkeys.service).

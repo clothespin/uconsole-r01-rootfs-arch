@@ -35,6 +35,7 @@ def norm(name):
 # The pax keys the builder's tar carries that describe the file; anything else it might add (a
 # build tool's access or change time, say) would make two exports of the same tree differ.
 PAX_KEEP = ("path", "linkpath", "hdrcharset")
+SNAPSHOT = "r01-package-snapshot"
 
 
 def main():
@@ -44,14 +45,26 @@ def main():
     # Every time in the output is at most this one: what the build itself wrote gets it, what came
     # in a package keeps its own.  Without it, the build's clock (a build that is not reproducible).
     ap.add_argument("--source-date-epoch", type=int)
+    # The package files the provisioner recorded (in /r01-package-snapshot) go here, in their own tar,
+    # and never into the root filesystem: they are what a rebuild installs from.
+    ap.add_argument("--package-snapshot")
     a = ap.parse_args()
     now = a.source_date_epoch if a.source_date_epoch is not None else int(time.time())
-    dropped = kept = clamped = 0
+    dropped = kept = clamped = snapped = 0
     seen_dirs = set()
+    snap = tarfile.open(a.package_snapshot, "w", format=tarfile.PAX_FORMAT) if a.package_snapshot else None
     with tarfile.open(a.tar, "r|") as src, tarfile.open(fileobj=sys.stdout.buffer, mode="w|", format=tarfile.PAX_FORMAT) as dst:
         for m in src:
             name = norm(m.name)
             top = name.split("/", 1)[0]
+            if top == SNAPSHOT:
+                if snap is not None and m.isreg() and name.count("/") == 1:
+                    ti = tarfile.TarInfo(name.split("/", 1)[1])
+                    ti.size, ti.mode, ti.mtime = m.size, 0o644, min(m.mtime, now)
+                    ti.uid, ti.gid, ti.uname, ti.gname = 0, 0, "root", "root"
+                    snap.addfile(ti, src.extractfile(m))
+                    snapped += 1
+                continue
             if name in REWRITE or top in DROP or (top in EMPTY_DIRS and name != top):
                 dropped += 1
                 continue
@@ -84,7 +97,10 @@ def main():
         add("etc/resolv.conf", link="../run/systemd/resolve/stub-resolv.conf")
         add("etc/hostname", (host + "\n").encode())
         add("etc/hosts", (f"127.0.0.1 localhost\n::1       localhost\n127.0.1.1 {host}.localdomain {host}\n").encode())
-    print(f"fix-rootfs-tar: {kept} entries kept ({clamped} given the source date), {dropped} dropped or rewritten, 3 written", file=sys.stderr)
+    if snap is not None:
+        snap.close()
+    print(f"fix-rootfs-tar: {kept} entries kept ({clamped} given the source date), {dropped} dropped or rewritten, 3 written"
+          + (f"; {snapped} recorded package files split off" if snap is not None else ""), file=sys.stderr)
 
 
 if __name__ == "__main__":
