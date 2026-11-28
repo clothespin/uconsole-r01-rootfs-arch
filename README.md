@@ -95,8 +95,8 @@ RISC-V base ships. The fourth is the one described here.
 
 ## On the board
 
-An image built from a tarball of this repository (2026-11-28, board files `6f6dc8d`'s
-predecessor) was written to a fresh card and booted on the lab board on 2026-11-28: the first
+An image built from the tarball described above (`234c1eab…5191`, board files `c4c0f52`) was
+written to a fresh card and booted on the lab board on 2026-11-28: the first
 login demanded a new password, root's key came from p2, the system was `running` with no failed
 unit, and the lab's acceptance script passed 38 rows, none failed, including the 4G cycle (lab
 notes, not published).
