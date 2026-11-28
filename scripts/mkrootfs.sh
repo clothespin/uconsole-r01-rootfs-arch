@@ -53,6 +53,9 @@ done
 
 # shellcheck source=../provision/inputs.conf
 . "$repo/provision/inputs.conf"
+# A pipeline that has just built the kernel package itself names its hash here; the .inputs file
+# beside the tarball records whichever hash was used.
+KERNEL_PKG_SHA256=${UC_R01_KERNEL_PKG_SHA256:-$KERNEL_PKG_SHA256}
 [ -n "$base" ] || base=$scratch/dl/$(basename "$BASE_URL")
 if [ -z "$kernel_pkg" ]; then
 	kernel_pkg=$(find "$projects/uconsole-r01-kernel-arch/packaging" -maxdepth 1 -name 'linux-uconsole-r01-*-riscv64.pkg.tar.zst' 2>/dev/null | sort | tail -1)
