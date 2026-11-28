@@ -158,7 +158,7 @@ the package half is skipped and says so: 1 passed, 1 skipped.
 `.github/workflows/nightly.yml` runs every night at 06:17 UTC and by hand (`workflow_dispatch`,
 with `publish` off for a dry run). It builds the kernel package from `uconsole-r01-kernel-arch`
 and the series it names, this repository's root filesystem from that day's Arch RISC-V packages,
-and the card image with `uconsole-r01-image`; the image has to pass `verify-image.sh` and boot to
+and the card image with `uconsole-r01-image-arch`; the image has to pass `verify-image.sh` and boot to
 a login in QEMU with no failed unit. Then it publishes the release `nightly-<UTC date>`:
 
 | file | what it is |
@@ -172,7 +172,7 @@ a login in QEMU with no failed unit. Then it publishes the release `nightly-<UTC
 
 Only the newest three nightlies are kept: an older image is its commits and a build away. The
 kernel package is the one the run builds; every other pin - the kernel's version, the board
-files' manifest, the base - has to match `provision/inputs.conf` and the image repository's
+files' manifest, the base - has to match `provision/inputs.conf` and the Arch image repository's
 `parts/inputs.sh`, so a change to one of those repositories moves its pins before a nightly can
 pass. While the repositories are private the workflow reads the others with read-only deploy keys
 (secrets `DEPLOY_KEY_KERNEL_ARCH`, `DEPLOY_KEY_PATCHES`, `DEPLOY_KEY_BOARD`, `DEPLOY_KEY_IMAGE`)

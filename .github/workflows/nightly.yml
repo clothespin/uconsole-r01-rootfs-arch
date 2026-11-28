@@ -6,9 +6,9 @@ name: nightly
 #      commit it names (its ci/use-series.sh and ci/build.sh), cached by what it is built from;
 #   2. the root filesystem - scripts/mkrootfs.sh: the Arch RISC-V base, that day's packages from the
 #      Arch RISC-V repository, the kernel package and the board files of uconsole-r01-board;
-#   3. the card image - uconsole-r01-image's make-image.sh in its pinned container, then
+#   3. the card image - uconsole-r01-image-arch's make-image.sh in its pinned container, then
 #      verify-image.sh;
-#   4. a boot of that image in QEMU's virt machine (the image repository's tests/qemu-boot.py): a
+#   4. a boot of that image in QEMU's virt machine (the Arch image repository's tests/qemu-boot.py): a
 #      login, a new password demanded, the system "running" with no failed unit;
 #   5. a release, nightly-<UTC date>: the compressed image and its checksums, the build's records,
 #      and what a byte-for-byte rebuild needs (the recorded package files and the base). Only the
@@ -16,7 +16,7 @@ name: nightly
 #
 # The kernel package is the one this run builds, and the root filesystem and image builds are told
 # its hash (UC_R01_KERNEL_PKG_SHA256). Every other input - the kernel's version, the board files'
-# manifest, the base - has to match the pins in provision/inputs.conf and in the image repository's
+# manifest, the base - has to match the pins in provision/inputs.conf and in the Arch image repository's
 # parts/inputs.sh, so a change to one of those repositories moves its pins before a nightly passes.
 #
 # What a green run does not prove: anything about the board. QEMU has no panel, Wi-Fi chip, modem or
@@ -227,10 +227,10 @@ jobs:
             --out "$PWD/rootfs-out" --scratch "$RUNNER_TEMP/scratch-rootfs"
           df -h / | tail -1
 
-      - name: uconsole-r01-image
+      - name: uconsole-r01-image-arch
         uses: actions/checkout@v4
         with:
-          repository: ${{ github.repository_owner }}/uconsole-r01-image
+          repository: ${{ github.repository_owner }}/uconsole-r01-image-arch
           ssh-key: ${{ secrets.DEPLOY_KEY_IMAGE }}
           path: image
           # make-image.sh dates the image by the last commit that changed what it reads
@@ -333,7 +333,7 @@ jobs:
           | uconsole-r01-kernel-arch | $(c kernel-arch) |
           | uconsole-r01-patches | $(c series) |
           | uconsole-r01-board | $(c board) |
-          | uconsole-r01-image | $(c image) |
+          | uconsole-r01-image-arch | $(c image) |
 
           **Rebuilding:** with those commits, \`rootfs-arch.package-files.tar\` (the package files this
           build installed, with their signatures) and \`archriscv-base.tar.zst\` rebuild the root

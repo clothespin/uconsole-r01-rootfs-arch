@@ -1,7 +1,7 @@
 # The environment the exported root filesystem is normalised and compressed in (scripts/mkrootfs.sh):
 # the tar writer of fix-rootfs-tar.py's Python and zstd decide the tarball's bytes, so they are this
 # image's, moved to this day of the Arch Linux Archive, on every machine.  The same pins as
-# uconsole-r01-kernel-arch's ci/build-env and uconsole-r01-image's parts/build-env.
+# uconsole-r01-kernel-arch's ci/build-env and uconsole-r01-image-arch's parts/build-env.
 #
 # Changing either is a deliberate tool update, and may change the tarball's bytes.
 ARCH_IMAGE=archlinux@sha256:949ecb1661609ab7e8f6854ba03efd62792e7a796313738e94b040c095c20d91
