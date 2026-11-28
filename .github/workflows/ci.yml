@@ -27,12 +27,19 @@ jobs:
   tests:
     needs: lint
     runs-on: ubuntu-latest
+    env:
+      # The board files are in uconsole-r01-board.  While both repositories are private, reading
+      # it needs a read-only deploy key (secret DEPLOY_KEY_BOARD); once it is public, nothing.
+      # Without either, T1 cannot see the board files and says so (SKIP); T2 runs regardless.
+      CAN_READ_BOARD: ${{ secrets.DEPLOY_KEY_BOARD != '' || !github.event.repository.private }}
     steps:
       - uses: actions/checkout@v4
       - name: The board files this root filesystem is built with
+        if: env.CAN_READ_BOARD == 'true'
         uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/uconsole-r01-board
+          ssh-key: ${{ secrets.DEPLOY_KEY_BOARD }}
           path: board
       - name: tests/run-tests.sh
         run: |
