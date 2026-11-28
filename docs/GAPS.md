@@ -3,18 +3,14 @@
 Each entry is something that was seen while the provisioner was written and first run
 (2026-11-27/28), what it means, and what would close it. None of them stops a card from booting.
 
-## G1 - the pacman keyring is initialised at build time, so every card shares it
+## G1 - closed 2026-11-28: each card makes its own pacman keyring
 
-`provision.sh` runs `pacman-key --init` and `--populate archlinux` inside the build, because the
-packages cannot be installed without it, and the result stays in `/etc/pacman.d/gnupg` (16 files in
-the first tarball). That directory holds a locally generated master key, private half included,
-and every card flashed from one tarball has the same one.
-
-What that key does is sign, locally, which packager keys this machine trusts. Knowing it does not
-let anybody change a card's keyring from outside, so this is hygiene rather than a hole; the lab
-cards were built the same way. Closing it means removing the directory at the end of the build
-and creating it again on the first boot, which costs a first boot a key generation and a
-`--populate` on one 1 GHz core. Not measured; not done.
+`provision.sh` still needs a keyring to install packages, but removes `/etc/pacman.d/gnupg` at the
+end, and `uconsole-pacman-keyring.service` runs `pacman-key --init` and `--populate` on the card's
+first boot (it skips itself once `trustdb.gpg` exists). Before, every card flashed from one image
+shared one locally generated master key, private half included, and no two builds of the keyring
+were the same bytes. The first boot now pays for a key generation and a `--populate` on one
+1 GHz core; how long that takes on the board is not measured yet.
 
 ## G2 - the kernel package depends on `initramfs`, and nothing here provides one
 

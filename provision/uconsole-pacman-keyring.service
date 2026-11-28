@@ -1,0 +1,18 @@
+# Make this card's pacman keyring on its first boot.
+#
+# The keyring pacman-key --init makes holds a master key generated on the spot, private half
+# included.  Made during the build, every card flashed from one image shared it (docs/GAPS.md G1),
+# and no two builds were the same bytes.  The image ships none; this makes it, once.
+[Unit]
+Description=Make this card's pacman keyring (the image ships none)
+Documentation=man:pacman-key(8)
+ConditionPathExists=!/etc/pacman.d/gnupg/trustdb.gpg
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/pacman-key --init
+ExecStart=/usr/bin/pacman-key --populate
+
+[Install]
+WantedBy=multi-user.target

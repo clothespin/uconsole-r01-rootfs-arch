@@ -5,4 +5,6 @@
 FROM scratch
 ADD base.tar /
 COPY provision/ /provision/
+# The build's date, from the commit (scripts/mkrootfs.sh): provision.sh takes timestamps from it.
+ARG SOURCE_DATE_EPOCH
 RUN ["/usr/bin/bash", "/provision/provision.sh"]

@@ -53,6 +53,19 @@ done
 
 # shellcheck source=../provision/inputs.conf
 . "$repo/provision/inputs.conf"
+# shellcheck source=build-env
+. "$repo/scripts/build-env"
+# The build's date: unless set, the time of the last commit that changed what the build reads.
+# The provisioner sets pacman's install dates to it and the export clamps every time to it, so the
+# same commits and the same packages give the same tarball.
+if [ -z "${SOURCE_DATE_EPOCH:-}" ]; then
+	SOURCE_DATE_EPOCH=$(git -C "$repo" log -1 --format=%ct -- provision scripts 2>/dev/null || true)
+	[ -n "$SOURCE_DATE_EPOCH" ] || die "SOURCE_DATE_EPOCH is unset and $repo has no history to take it from (a shallow clone?): set it"
+	sde_from="the last commit that changed provision/ or scripts/"
+else
+	sde_from="the environment"
+fi
+case $SOURCE_DATE_EPOCH in *[!0-9]*) die "SOURCE_DATE_EPOCH must be whole seconds" ;; esac
 # A pipeline that has just built the kernel package itself names its hash here; the .inputs file
 # beside the tarball records whichever hash was used.
 KERNEL_PKG_SHA256=${UC_R01_KERNEL_PKG_SHA256:-$KERNEL_PKG_SHA256}
@@ -102,7 +115,8 @@ say "build context"
 zstd -dcq < "$base" > "$ctx/base.tar"
 [ -s "$ctx/base.tar" ] || die "the base tarball decompressed to nothing"
 mkdir -p "$ctx/provision/board"
-cp "$repo/provision/provision.sh" "$repo/provision/packages.txt" "$repo/provision/accounts.conf" "$ctx/provision/"
+cp "$repo/provision/provision.sh" "$repo/provision/packages.txt" "$repo/provision/accounts.conf" \
+	"$repo/provision/uconsole-pacman-keyring.service" "$ctx/provision/"
 cp "$kernel_pkg" "$ctx/provision/kernel.pkg.tar.zst"
 printf '%s\n' "$HOSTNAME_DEFAULT" > "$ctx/provision/hostname"
 # the board files as git has them: what the manifest describes, and nothing that is merely lying
@@ -115,25 +129,43 @@ stamp=$(date -u +%Y%m%d)
 name=rootfs-arch-$stamp
 log=$out/$name.log
 say "provisioning under qemu-user (log: $log)"
+echo "   source date $SOURCE_DATE_EPOCH ($(date -u -d "@$SOURCE_DATE_EPOCH" +%Y-%m-%dT%H:%M:%SZ), from $sde_from)"
 if ! docker buildx build --platform linux/riscv64 --no-cache --progress=plain \
+		--build-arg "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH" \
 		--output "type=tar,dest=$ctx/rootfs.raw.tar" "$ctx" > "$log" 2>&1; then
 	tail -30 "$log" >&2
 	die "the provisioning step failed (see $log)"
 fi
 grep -E '^#[0-9]+ [0-9.]+ (== |provision: )' "$log" | sed -E 's/^#[0-9]+ [0-9.]+ /   /' | tail -40
 
-say "export"
-python3 "$repo/scripts/fix-rootfs-tar.py" "$ctx/rootfs.raw.tar" --hostname "$HOSTNAME_DEFAULT" > "$ctx/rootfs.tar"
+say "export, in the pinned container ($ARCH_IMAGE, Arch archive $ARCH_ARCHIVE_DATE)"
+# fix-rootfs-tar.py's tar writer and zstd decide the bytes of the tarball, so they run in the
+# environment scripts/build-env pins, the same on every machine.
+mkdir -p "$repo/.cache/pacman-pkg"
+docker run --rm -e ARCH_ARCHIVE_DATE="$ARCH_ARCHIVE_DATE" \
+	-v "$ctx:$ctx" -v "$repo:$repo:ro" -v "$repo/.cache/pacman-pkg:/var/cache/pacman/pkg" \
+	"$ARCH_IMAGE" bash -c '
+		set -euo pipefail
+		echo "Server = https://archive.archlinux.org/repos/$ARCH_ARCHIVE_DATE/\$repo/os/\$arch" > /etc/pacman.d/mirrorlist
+		pacman -Syyuu --noconfirm --needed python zstd >/dev/null
+		python3 "$1/scripts/fix-rootfs-tar.py" "$2/rootfs.raw.tar" --hostname "$3" --source-date-epoch "$4" > "$2/rootfs.tar"
+		zstd -T1 -10 -q -f "$2/rootfs.tar" -o "$2/rootfs.tar.zst"
+		echo "   $(python3 --version), $(zstd --version | cut -d, -f1)"
+		chown "$5" "$2/rootfs.tar" "$2/rootfs.tar.zst"
+		chown -R "$5" /var/cache/pacman/pkg' \
+	_ "$repo" "$ctx" "$HOSTNAME_DEFAULT" "$SOURCE_DATE_EPOCH" "$(id -u):$(id -g)" 2>&1 | sed 's/^fix-rootfs-tar:/   fix-rootfs-tar:/'
+[ -s "$ctx/rootfs.tar.zst" ] || die "the export step produced no tarball"
 rm -f "$ctx/rootfs.raw.tar"
 
 say "check"
-if ! python3 "$repo/scripts/check-rootfs.py" "$ctx/rootfs.tar" --board "$board" \
+if ! python3 "$repo/scripts/check-rootfs.py" "$ctx/rootfs.tar" --board "$board" --source-date-epoch "$SOURCE_DATE_EPOCH" \
 		--packages "$repo/provision/packages.txt" --list-packages "$out/$name.packages"; then
 	keep=1
 	die "the root filesystem failed its check; it was not written to $out"
 fi
 
-zstd -T0 -10 -q -f "$ctx/rootfs.tar" -o "$out/$name.tar.zst"
+tar_sha=$(sha256sum "$ctx/rootfs.tar" | cut -d' ' -f1)
+mv "$ctx/rootfs.tar.zst" "$out/$name.tar.zst"
 ( cd "$out" && sha256sum "$name.tar.zst" > "$name.tar.zst.sha256" )
 {
 	echo "# what $name.tar.zst was built from"
@@ -141,6 +173,8 @@ zstd -T0 -10 -q -f "$ctx/rootfs.tar" -o "$out/$name.tar.zst"
 	echo "kernel package $kernel_sha  $(basename "$kernel_pkg")"
 	echo "board files    $board_sha  uconsole-r01-board ${board_commit}"
 	echo "rootfs-arch    $(git -C "$repo" rev-parse HEAD 2>/dev/null || echo unknown)$([ -z "$(git -C "$repo" status --porcelain 2>/dev/null)" ] || echo ' (with uncommitted changes)')"
+	echo "source date    $SOURCE_DATE_EPOCH ($(date -u -d "@$SOURCE_DATE_EPOCH" +%Y-%m-%dT%H:%M:%SZ), from $sde_from)"
+	echo "tar sha256     $tar_sha  (the uncompressed tar: the hash two builds of the same inputs share)"
 	echo "built          $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 } > "$out/$name.inputs"
 say "done"

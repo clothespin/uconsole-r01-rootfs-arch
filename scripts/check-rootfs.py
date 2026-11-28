@@ -13,7 +13,10 @@ what it must not carry:
   - the services a card needs at boot are enabled;
   - nothing of one machine or of the lab: no host key, a zero-length machine-id, no autologin,
     no telnet unit, no sshd setting that lets root in with a password, no stored Wi-Fi network;
-  - the three files the builder mounts over are what an installed system has.
+  - the three files the builder mounts over are what an installed system has;
+  - with --source-date-epoch, the same bytes from the same inputs: no time later than that date,
+    every pacman install date equal to it, and no keyring, sync database, pacman log, ldconfig
+    cache or account-file backup, which two builds of the same inputs write differently.
 """
 import argparse
 import hashlib
@@ -24,7 +27,7 @@ import sys
 import tarfile
 
 ENABLED = ("systemd-networkd.service", "systemd-resolved.service", "systemd-timesyncd.service",
-           "iwd.service", "bluetooth.service", "sshd.service")
+           "iwd.service", "bluetooth.service", "sshd.service", "uconsole-pacman-keyring.service")
 
 
 def norm(name):
@@ -40,6 +43,7 @@ def main():
     ap.add_argument("--packages")
     ap.add_argument("--accounts", default="root,cpi")
     ap.add_argument("--list-packages")
+    ap.add_argument("--source-date-epoch", type=int)
     a = ap.parse_args()
 
     # the board manifest: path in the root filesystem -> (sha256, size, mode)
@@ -60,6 +64,7 @@ def main():
 
     small = {}            # contents of the few files that are read
     names = {}            # name -> (type, mode, linkname, size)
+    newest = (0, "")      # the latest mtime in the tar, and whose
     board_bad, board_seen = [], 0
     keep = re.compile(r"^(etc/(shadow|passwd|group|machine-id|hostname|hosts|ssh/sshd_config|ssh/sshd_config\.d/.*|locale\.conf|vconsole\.conf)|var/lib/pacman/local/[^/]+/desc)$")
     with tarfile.open(fileobj=stream, mode="r|") as tf:
@@ -67,6 +72,8 @@ def main():
             name = norm(m.name)
             kind = "dir" if m.isdir() else "link" if m.issym() else "hard" if m.islnk() else "file" if m.isreg() else "other"
             names[name] = (kind, m.mode & 0o7777, m.linkname, m.size)
+            if m.mtime > newest[0]:
+                newest = (m.mtime, name)
             data = None
             if m.isreg() and (name in want or keep.match(name)):
                 data = tf.extractfile(m).read()
@@ -163,6 +170,24 @@ def main():
           f"resolv.conf -> {resolv[2] if resolv and resolv[0] == 'link' else 'NOT a link'}; hostname '{host}'; hosts names it: {bool(host) and host in hosts}")
     stray = [n for n in names if n.split("/")[0] in ("proc", "sys", "dev", "run", "tmp") and "/" in n]
     check("empty runtime directories", not stray, f"{len(stray)} entries under /proc /sys /dev /run /tmp" + (f", e.g. {stray[:3]}" if stray else ""))
+
+    if a.source_date_epoch is not None:
+        sde = a.source_date_epoch
+        dates = []
+        for name, data in small.items():
+            if name.startswith("var/lib/pacman/local/"):
+                lines = data.decode("utf-8", "replace").split("\n")
+                if "%INSTALLDATE%" in lines:
+                    dates.append(lines[lines.index("%INSTALLDATE%") + 1])
+        other_dates = [d for d in dates if d != str(sde)]
+        varying = [n for n in names if n.startswith("etc/pacman.d/gnupg/") or n.startswith("var/lib/pacman/sync/")
+                   or n in ("var/log/pacman.log", "var/cache/ldconfig/aux-cache", "etc/passwd-", "etc/group-",
+                            "etc/shadow-", "etc/gshadow-")]
+        check("the same bytes from the same inputs", newest[0] <= sde and not other_dates and not varying,
+              f"newest time {newest[0]} ({newest[1] or '-'}) against the source date {sde}; "
+              f"{len(dates) - len(other_dates)}/{len(dates)} pacman install dates are the source date; "
+              f"keyring, sync databases, pacman log, ldconfig cache, account backups: {len(varying)} entries"
+              + (f", e.g. {varying[:3]}" if varying else ""))
     print(f"      {len(names)} entries, {sum(v[3] for v in names.values()) / 1048576:.0f} MiB of file data, {len(pkgs)} packages")
     sys.exit(0 if all(results) else 1)
 

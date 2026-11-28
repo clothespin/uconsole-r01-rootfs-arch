@@ -24,13 +24,20 @@ P=/provision
 say() { printf '\n== %s\n' "$*"; }
 die() { echo "provision: FATAL: $*" >&2; exit 1; }
 
-for f in packages.txt accounts.conf kernel.pkg.tar.zst hostname board/files.sha256 board/scripts/apply-overlay.sh; do
+for f in packages.txt accounts.conf kernel.pkg.tar.zst hostname uconsole-pacman-keyring.service \
+         board/files.sha256 board/scripts/apply-overlay.sh; do
 	[ -s "$P/$f" ] || die "input $P/$f is missing or empty"
 done
 # shellcheck source=/dev/null
 . "$P/accounts.conf"
 : "${ROOT_PASSWORD:?accounts.conf: ROOT_PASSWORD}" "${USER_NAME:?accounts.conf: USER_NAME}"
 : "${USER_PASSWORD:?accounts.conf: USER_PASSWORD}" "${USER_GROUPS:?accounts.conf: USER_GROUPS}"
+# The build's date (scripts/mkrootfs.sh passes it as a build argument).  Exported, so that what
+# pacman's hooks generate takes its time from it - the Java keystore of the CA certificates did
+# not, and differed between two builds - and used below for pacman's install dates.
+: "${SOURCE_DATE_EPOCH:?no SOURCE_DATE_EPOCH (scripts/mkrootfs.sh passes it)}"
+case $SOURCE_DATE_EPOCH in *[!0-9]*) die "SOURCE_DATE_EPOCH must be whole seconds" ;; esac
+export SOURCE_DATE_EPOCH
 
 # pacman's download sandbox uses Landlock, which a container under qemu-user does not offer.
 # Switched off for this build only, on the command line: /etc/pacman.conf is not touched, and
@@ -86,9 +93,16 @@ printf 'LANG=en_US.UTF-8\n' > /etc/locale.conf
 # export: the builder mounts its own over them during this step.
 
 say "accounts"
-printf 'root:%s\n' "$ROOT_PASSWORD" | chpasswd
+# The default passwords are hashed with a salt made from the account's name, not a random one, so
+# that two builds write the same /etc/shadow.  They are public and expired, so a fixed salt gives
+# nothing away; the password set at the first login is hashed with a random salt as usual.
+command -v openssl >/dev/null || die "openssl is needed to hash the default passwords"
+default_hash() { # <account> <password>
+	openssl passwd -6 -salt "$(printf 'uconsole-r01 %s' "$1" | sha256sum | cut -c1-16)" "$2"
+}
+usermod -p "$(default_hash root "$ROOT_PASSWORD")" root
 id "$USER_NAME" >/dev/null 2>&1 || useradd -m -G "$USER_GROUPS" -s /usr/bin/bash "$USER_NAME"
-printf '%s:%s\n' "$USER_NAME" "$USER_PASSWORD" | chpasswd
+usermod -p "$(default_hash "$USER_NAME" "$USER_PASSWORD")" "$USER_NAME"
 # Expired: the first login has to set a new password.
 chage -d 0 root
 chage -d 0 "$USER_NAME"
@@ -100,8 +114,9 @@ visudo -cf /etc/sudoers.d/zz-wheel-nopasswd >/dev/null || die "sudoers drop-in f
 id -nG "$USER_NAME" | tr ' ' '\n' | grep -qx wheel || die "$USER_NAME is not in wheel"
 
 say "services"
+install -Dm644 "$P/uconsole-pacman-keyring.service" /etc/systemd/system/uconsole-pacman-keyring.service
 enable=(systemd-networkd.service systemd-resolved.service systemd-timesyncd.service
-        iwd.service bluetooth.service sshd.service)
+        iwd.service bluetooth.service sshd.service uconsole-pacman-keyring.service)
 systemctl enable "${enable[@]}"
 for u in "${enable[@]}"; do
 	[ "$(systemctl is-enabled "$u" 2>/dev/null)" = enabled ] || die "$u is not enabled"
@@ -119,14 +134,33 @@ fi
 rm -f /var/lib/dbus/machine-id /var/lib/systemd/random-seed
 : > /etc/machine-id
 rm -rf /var/cache/pacman/pkg/* /root/.cache /root/.bash_history /tmp/* /var/tmp/*
-find /var/log -type f -name '*.log' ! -name pacman.log -delete 2>/dev/null || true
+find /var/log -type f -name '*.log' -delete 2>/dev/null || true
 rm -rf /var/log/journal/*
+
+say "the same bytes from the same inputs"
+# What two builds from identical inputs still wrote differently (measured 2026-11-28), and what
+# holds the day's repository state rather than what was installed:
+#  - pacman's install dates: the build's date instead of the moment each package went in;
+pacman_dbs=(/var/lib/pacman/local/*/desc)
+sed -i "/^%INSTALLDATE%\$/{n;s/^[0-9]*\$/$SOURCE_DATE_EPOCH/}" "${pacman_dbs[@]}"
+other=$(awk -v d="$SOURCE_DATE_EPOCH" 'p {if ($0 != d) n++; p=0} /^%INSTALLDATE%$/ {p=1} END {print n+0}' "${pacman_dbs[@]}")
+[ "$other" = 0 ] || die "$other packages still carry an install date other than the build's"
+#  - the sync databases, the repository as it was that day: a card runs `pacman -Syu` first;
+rm -f /var/lib/pacman/sync/*
+#  - the keyring, made with a fresh master key: each card makes its own on its first boot
+#    (uconsole-pacman-keyring.service; docs/GAPS.md G1);
+rm -rf /etc/pacman.d/gnupg
+#  - ldconfig's auxiliary cache (timestamps; ldconfig remakes it), and the account files'
+#    backups, written by the account tools above.
+rm -f /var/cache/ldconfig/aux-cache /etc/passwd- /etc/group- /etc/shadow- /etc/gshadow-
+echo "provision: ${#pacman_dbs[@]} install dates set to $SOURCE_DATE_EPOCH; keyring, sync databases, logs, caches and backups removed"
 
 say "refusals"
 # None of these may exist in a root filesystem that leaves this script.
 bad=""
 for f in /etc/ssh/ssh_host_* /etc/systemd/system/getty@tty1.service.d/autologin.conf \
-         /etc/systemd/system/telnetd.service /etc/ssh/sshd_config.d/*debug*; do
+         /etc/systemd/system/telnetd.service /etc/ssh/sshd_config.d/*debug* /etc/pacman.d/gnupg \
+         /var/log/pacman.log /var/cache/ldconfig/aux-cache; do
 	[ ! -e "$f" ] || bad="$bad $f"
 done
 [ -z "$bad" ] || die "must not ship:$bad"

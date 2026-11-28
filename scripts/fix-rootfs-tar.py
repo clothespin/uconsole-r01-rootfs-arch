@@ -32,13 +32,21 @@ def norm(name):
     return name.rstrip("/")
 
 
+# The pax keys the builder's tar carries that describe the file; anything else it might add (a
+# build tool's access or change time, say) would make two exports of the same tree differ.
+PAX_KEEP = ("path", "linkpath", "hdrcharset")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("tar")
     ap.add_argument("--hostname", required=True)
+    # Every time in the output is at most this one: what the build itself wrote gets it, what came
+    # in a package keeps its own.  Without it, the build's clock (a build that is not reproducible).
+    ap.add_argument("--source-date-epoch", type=int)
     a = ap.parse_args()
-    now = int(time.time())
-    dropped = kept = 0
+    now = a.source_date_epoch if a.source_date_epoch is not None else int(time.time())
+    dropped = kept = clamped = 0
     seen_dirs = set()
     with tarfile.open(a.tar, "r|") as src, tarfile.open(fileobj=sys.stdout.buffer, mode="w|", format=tarfile.PAX_FORMAT) as dst:
         for m in src:
@@ -49,6 +57,10 @@ def main():
                 continue
             if m.isdir():
                 seen_dirs.add(name)
+            if a.source_date_epoch is not None and m.mtime > now:
+                m.mtime = now
+                clamped += 1
+            m.pax_headers = {k: v for k, v in m.pax_headers.items() if k in PAX_KEEP or k.startswith("SCHILY.xattr.")}
             dst.addfile(m, src.extractfile(m) if m.isreg() else None)
             kept += 1
 
@@ -72,7 +84,7 @@ def main():
         add("etc/resolv.conf", link="../run/systemd/resolve/stub-resolv.conf")
         add("etc/hostname", (host + "\n").encode())
         add("etc/hosts", (f"127.0.0.1 localhost\n::1       localhost\n127.0.1.1 {host}.localdomain {host}\n").encode())
-    print(f"fix-rootfs-tar: {kept} entries kept, {dropped} dropped or rewritten, 3 written", file=sys.stderr)
+    print(f"fix-rootfs-tar: {kept} entries kept ({clamped} given the source date), {dropped} dropped or rewritten, 3 written", file=sys.stderr)
 
 
 if __name__ == "__main__":
