@@ -28,7 +28,7 @@ terminus-font
 fbset
 less
 procps-ng
-iproute
+iproute2
 iputils
 wget
 curl

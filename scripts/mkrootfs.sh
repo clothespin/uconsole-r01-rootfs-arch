@@ -95,7 +95,9 @@ cleanup() { [ "$keep" = 1 ] && echo "mkrootfs: build context kept: $ctx" || rm -
 trap cleanup EXIT
 
 say "build context"
-zstd -dcq "$base" > "$ctx/base.tar"
+# from stdin: given a path, zstd skips a symbolic link, and with -q it does so without a word
+zstd -dcq < "$base" > "$ctx/base.tar"
+[ -s "$ctx/base.tar" ] || die "the base tarball decompressed to nothing"
 mkdir -p "$ctx/provision/board"
 cp "$repo/provision/provision.sh" "$repo/provision/packages.txt" "$repo/provision/accounts.conf" "$ctx/provision/"
 cp "$kernel_pkg" "$ctx/provision/kernel.pkg.tar.zst"

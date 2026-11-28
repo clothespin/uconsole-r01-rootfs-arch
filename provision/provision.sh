@@ -110,6 +110,11 @@ done
 say "nothing that belongs to one machine, nothing left over from the build"
 # Host keys are made on the card's first boot (sshd.service wants sshdgenkeys.service).
 rm -f /etc/ssh/ssh_host_*
+# The base ships an empty /root/.ssh. Whoever installs a key creates the directory; an image that
+# has one already cannot be told from an image that was given a key.
+if [ -d /root/.ssh ]; then
+	rmdir /root/.ssh || die "/root/.ssh is not empty: $(ls -A /root/.ssh | tr '\n' ' ')"
+fi
 # An empty machine-id: systemd writes a fresh one on the first boot.
 rm -f /var/lib/dbus/machine-id /var/lib/systemd/random-seed
 : > /etc/machine-id

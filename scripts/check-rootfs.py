@@ -53,7 +53,7 @@ def main():
         want[target] = (digest, int(size), int(mode, 8))
 
     if a.tar.endswith(".zst"):
-        proc = subprocess.Popen(["zstd", "-dcq", a.tar], stdout=subprocess.PIPE)
+        proc = subprocess.Popen(["zstd", "-dcq"], stdin=open(a.tar, "rb"), stdout=subprocess.PIPE)
         stream = proc.stdout
     else:
         proc, stream = None, open(a.tar, "rb")
@@ -96,18 +96,25 @@ def main():
           f"{board_seen - len(board_bad)}/{len(want)} manifest entries present with the manifest's bytes and mode"
           + (f"; wrong: {board_bad[:5]}" if board_bad else "") + (f"; missing: {missing[:5]}" if missing else ""))
 
-    pkgs = {}
+    pkgs, provided = {}, set()
     for name, data in small.items():
         if name.startswith("var/lib/pacman/local/"):
             lines = data.decode("utf-8", "replace").split("\n")
             pkgs[lines[lines.index("%NAME%") + 1]] = lines[lines.index("%VERSION%") + 1]
+            if "%PROVIDES%" in lines:
+                i = lines.index("%PROVIDES%") + 1
+                while i < len(lines) and lines[i]:
+                    provided.add(re.split(r"[=<>]", lines[i])[0])
+                    i += 1
     if a.list_packages:
         with open(a.list_packages, "w") as f:
             f.write("".join(f"{n} {v}\n" for n, v in sorted(pkgs.items())))
     if a.packages:
         listed = [l.split()[0] for l in open(a.packages) if l.strip() and not l.lstrip().startswith("#")]
-        absent = [p for p in listed if p not in pkgs]
-        check("packages", not absent, f"{len(listed) - len(absent)}/{len(listed)} listed packages installed, {len(pkgs)} in all" + (f"; absent: {absent}" if absent else ""))
+        absent = [p for p in listed if p not in pkgs and p not in provided]
+        alias = [p for p in listed if p not in pkgs and p in provided]
+        check("packages", not absent, f"{len(listed) - len(absent)}/{len(listed)} listed packages installed, {len(pkgs)} in all"
+              + (f"; absent: {absent}" if absent else "") + (f"; listed by a name another package provides: {alias}" if alias else ""))
     kernel = pkgs.get("linux-uconsole-r01")
     vmlinuz = [n for n in names if re.fullmatch(r"usr/lib/modules/[^/]+/vmlinuz", n)]
     moddep = [n for n in names if re.fullmatch(r"usr/lib/modules/[^/]+/modules\.dep", n)]
@@ -142,11 +149,12 @@ def main():
     rootlogin = [n for n, d in small.items() if n.startswith("etc/ssh/sshd_config") and re.search(rb"(?im)^\s*PermitRootLogin\s+yes", d)]
     wifi = [n for n in names if re.fullmatch(r"var/lib/iwd/[^/]+\.(psk|open|8021x)", n)]
     leftovers = [n for n in names if n == ".dockerenv" or n.split("/")[0] == "provision"]
+    keys = [n for n in names if re.fullmatch(r"(root|home/[^/]+)/\.ssh(/.*)?", n)]
     cache = [n for n in names if n.startswith("var/cache/pacman/pkg/") and names[n][0] == "file"]
-    bad = hostkeys + autologin + telnet + rootlogin + wifi + leftovers + cache[:3]
+    bad = hostkeys + autologin + telnet + rootlogin + wifi + leftovers + cache[:3] + keys
     check("nothing of one machine", not bad and mid is not None and mid[3] == 0,
           f"host keys {len(hostkeys)}, machine-id {'empty' if mid and mid[3] == 0 else 'NOT EMPTY or missing'}, autologin {len(autologin)}, telnet units {len(telnet)}, "
-          f"root-password-login settings {len(rootlogin)}, stored Wi-Fi networks {len(wifi)}, build leftovers {len(leftovers)}, cached packages {len(cache)}")
+          f"root-password-login settings {len(rootlogin)}, stored Wi-Fi networks {len(wifi)}, .ssh directories {len(keys)}, build leftovers {len(leftovers)}, cached packages {len(cache)}")
 
     resolv = names.get("etc/resolv.conf")
     host = small.get("etc/hostname", b"").decode().strip()
