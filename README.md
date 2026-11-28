@@ -46,6 +46,25 @@ Output, in `out/`: `rootfs-arch-<UTC date>.tar.zst`, its `.sha256`, the installe
 versions (`.packages`), the hashes it was built from (`.inputs`) and the build log. A tarball
 that fails `check-rootfs.py` is not written.
 
+## Reproducible: the same inputs give the same tarball
+
+Since 2026-11-28 a build takes `SOURCE_DATE_EPOCH` from the last commit that changed `provision/`
+or `scripts/` and the provisioner removes what two builds wrote differently: pacman's install
+dates are set to that date, the default password hashes are salted from the account name (the
+passwords are public and expired), the keyring is made on each card's first boot instead
+(`uconsole-pacman-keyring.service`), and the sync databases, `pacman.log`, ldconfig's
+`aux-cache` and the account files' backups are left out. The export clamps every time to the date
+and runs, with the compression, in the container `scripts/build-env` pins. `check-rootfs.py`'s row
+"the same bytes from the same inputs" holds each build to it, and `.inputs` records the date and
+the hash of the uncompressed tar.
+
+Two builds in a row from the same inputs gave identical tarballs, and so did the pipeline on
+GitHub's runner and a build on the build host from the same commits at the same time (uncompressed
+tar `5e51a539…`). "The same inputs" includes the
+packages: a build installs whatever the Arch RISC-V repository carries that day, and that
+repository keeps no dated snapshots, so rebuilding a past tarball needs the package files it was
+built from. Keeping them is not done yet.
+
 ## What the provisioner does, and refuses
 
 - `pacman -Syu`, then exactly `packages.txt`, then the kernel package with `pacman -U`, so that
