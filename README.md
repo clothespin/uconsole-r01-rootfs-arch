@@ -57,8 +57,8 @@ Output in `out/`: `rootfs-arch-<UTC date>.tar.zst`, its `.sha256`, the installed
 Since 2026-11-28 a build takes `SOURCE_DATE_EPOCH` from the last commit that changed `provision/`
 or `scripts/` and the provisioner removes what two builds write differently: pacman's install dates
 are set to that date, the default password hashes are salted from the account name (the passwords
-are public and marked expired), the keyring is made on each card's first boot instead
-(`uconsole-pacman-keyring.service`), and the sync databases, `pacman.log`, ldconfig's `aux-cache`
+are public and marked expired), the keyring is made on each card's first boot instead, in
+the background (`uconsole-pacman-keyring.service`; about 4 minutes on the board, behind the login), and the sync databases, `pacman.log`, ldconfig's `aux-cache`
 and the account files' backups are left out. The export clamps every time to the date and runs -
 with the compression - in the container that `scripts/build-env` pins. `check-rootfs.py`'s row
 "the same bytes from the same inputs" holds each build to it and `.inputs` records the date and the

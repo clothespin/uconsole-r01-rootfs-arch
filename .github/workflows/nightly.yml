@@ -128,7 +128,7 @@ jobs:
           echo "series=$(tr -d '[:space:]' < kernel-arch/patches/PATCHES-REV)" >> "$GITHUB_OUTPUT"
           # The last commit that changed what the build reads (the list ci/build.sh dates the build
           # by), not HEAD: a README change is not a new kernel.
-          echo "kernel=$(git -C kernel-arch log -1 --format=%H -- packaging ci config patches)" >> "$GITHUB_OUTPUT"
+          echo "kernel=$(git -C kernel-arch log -1 --format=%H -- packaging ci config patches ':(exclude)*.md')" >> "$GITHUB_OUTPUT"
           echo "source=$(sed -n 's/^\tsha256sums = //p' kernel-arch/packaging/.SRCINFO | head -1)" >> "$GITHUB_OUTPUT"
 
       - name: uconsole-r01-patches, at that commit

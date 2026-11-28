@@ -3,16 +3,25 @@
 # The keyring pacman-key --init makes holds a master key generated on the spot, private half
 # included.  Made during the build, every card flashed from one image shared it (docs/GAPS.md G1),
 # and no two builds were the same bytes.  The image ships none; this makes it, once.
+#
+# It runs in the background.  On this SoC making the keyring takes about three and a half minutes
+# (2026-11-28, a fresh card: the first boot reached "running" after 4 min 17 s, 3 min 27 s of it in
+# this unit while it was a oneshot that multi-user.target waited for).  As a simple service it
+# starts with the boot and finishes behind the login, at the lowest CPU and I/O priority.
+#
+# The keyring is built in a directory of its own and moved into place only when complete: a boot
+# interrupted half way then leaves no trustdb.gpg in /etc/pacman.d/gnupg for the condition below to
+# take for a finished keyring, and the next boot starts over.
 [Unit]
 Description=Make this card's pacman keyring (the image ships none)
 Documentation=man:pacman-key(8)
 ConditionPathExists=!/etc/pacman.d/gnupg/trustdb.gpg
 
 [Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=/usr/bin/pacman-key --init
-ExecStart=/usr/bin/pacman-key --populate
+Type=simple
+Nice=19
+IOSchedulingClass=idle
+ExecStart=/bin/sh -c 'set -e; d=/etc/pacman.d/gnupg; t=$$d.first-boot; rm -rf "$$t"; pacman-key --gpgdir "$$t" --init; pacman-key --gpgdir "$$t" --populate; gpgconf --homedir "$$t" --kill all || true; rm -rf "$$d"; mv "$$t" "$$d"'
 
 [Install]
 WantedBy=multi-user.target
