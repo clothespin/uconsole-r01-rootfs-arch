@@ -1,9 +1,7 @@
 name: ci
 
-# What runs today: `lint` and `tests`. `provision`, `boot-qemu` and `release` are present but
-# disabled with `if: ${{ false }}`: a job with no body must not report green, because a green run
-# means the job's stated assertion and nothing more. They need the provisioner, which does not
-# exist yet.
+# `lint` and `tests`, on every push.  Provisioning, a boot in QEMU and the release are
+# nightly.yml's: they need the kernel package and the image builder, and take most of an hour.
 
 on:
   pull_request:
@@ -48,30 +46,3 @@ jobs:
           # reports the package half as skipped.
           tests/run-tests.sh --board "$PWD/board"
 
-  provision:
-    # TODO: the provisioner in a container, riscv64 userspace under qemu-user: Arch RISC-V base,
-    # provision/packages.txt, the kernel package, the board files at their pin, the accounts;
-    # output rootfs-arch-<date>.tar.zst and the list of resolved package versions. Reusable
-    # (workflow_call) so the image repository's nightly can call it.
-    if: ${{ false }}
-    needs: [lint, tests]
-    runs-on: ubuntu-latest
-    steps:
-      - run: echo 'not implemented (the provisioner does not exist)'
-
-  boot-qemu:
-    # TODO: boot that tarball with the kernel package under QEMU -M virt; fail unless the system
-    # reaches multi-user with no failed unit.
-    if: ${{ false }}
-    needs: provision
-    runs-on: ubuntu-latest
-    steps:
-      - run: echo 'not implemented (no tarball until provision runs)'
-
-  release:
-    # TODO: attach the tarball, its sha256 and the resolved package list to a release.
-    if: ${{ false }}
-    needs: [provision, boot-qemu]
-    runs-on: ubuntu-latest
-    steps:
-      - run: echo 'not implemented (no artifact until provision runs)'

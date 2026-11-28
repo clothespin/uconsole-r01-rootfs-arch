@@ -1,9 +1,8 @@
 # packages.lock — the measured package set of the provisioned rootfs this overlay was captured from.
 # Format: <name> <version>, sorted; one package per line.
-# Source: the lab tree's provisioned rootfs (export/var/lib/pacman/local, 199 packages, the
-# pacman -Q equivalent) as it stood at the R3 capture. It is a record, not an input: the image is
-# built from provision/packages.txt against a pinned snapshot (design-repos.md 4.3, edge E3).
-# There is no regeneration script yet; docs/GAPS.md G5 records that.
+# Source: the root filesystem the lab cards were built from (its var/lib/pacman/local, 199
+# packages, the pacman -Q equivalent), captured 2026-11-23. It is a record, not an input: a build
+# installs provision/packages.txt and writes the versions it got to its own .packages file.
 acl 2.4.0-1
 alsa-lib 1.2.16.1-1
 alsa-topology-conf 1.2.5.1-4

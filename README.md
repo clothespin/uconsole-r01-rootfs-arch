@@ -4,6 +4,11 @@ The Arch Linux side of the uConsole R-01 root filesystem: which packages go into
 provisioner that turns the Arch RISC-V base, those packages, the kernel package and the shared
 board files into the root filesystem tarball the image builder consumes.
 
+**Download:** every night a card image built from this repository and its siblings is published
+as the newest release, https://github.com/clothespin/uconsole-r01-rootfs-arch/releases/latest -
+`uconsole-r01-arch.img.xz`, with `SHA256SUMS`. How to write it to a card and what to expect on
+first boot: the install guide in `uconsole-r01-docs` (`content/user/install.md`).
+
 It is deliberately small. Everything that is about the *board* rather than about *Arch* - udev
 rules, systemd units, helper scripts, firmware - lives in `uconsole-r01-board`, which every
 distribution's root filesystem repository consumes. A Debian or Alpine port is a sibling of this
@@ -24,6 +29,7 @@ repository, not a fork of it.
 | `scripts/check-execstart.sh` | checks that every binary a board unit runs is provided by the board files or by a listed package |
 | `provision/packages.lock` | the 199-package set measured on the root filesystem the lab cards were built from; a record, not an input |
 | `docs/GAPS.md` | what this root filesystem does, knowingly, that it should not do forever |
+| `.github/workflows/nightly.yml` | every night: kernel, root filesystem, card image, verification, a boot in QEMU, and the release |
 
 ## Building one
 
@@ -130,8 +136,7 @@ RISC-V base ships. The fourth is the one described here.
 An image built from the tarball described above (`234c1eab…5191`, board files `c4c0f52`) was
 written to a fresh card and booted on the lab board on 2026-11-28: the first
 login demanded a new password, root's key came from p2, the system was `running` with no failed
-unit, and the lab's acceptance script passed 38 rows, none failed, including the 4G cycle (lab
-notes, not published).
+unit, and the lab's acceptance script passed 38 rows, none failed, including the 4G cycle.
 
 ## Tests
 
@@ -148,11 +153,33 @@ tree the package half is skipped and says so: 1 passed, 1 skipped.
 
 - **Arch packaging of the board files and a package repository.** Installed systems are to update
   with `pacman -Syu`; until that exists the image builder lays the board files itself.
-- **Provisioning in this repository's own CI.** `ci.yml` runs `lint` and `tests` on every push
-  (T1 reads the board files with a read-only deploy key while both repositories are private); its
-  `provision` and `boot-qemu` jobs stay off. A root filesystem is built in CI by
-  `uconsole-r01-image`'s `pipeline.yml`, which runs `scripts/mkrootfs.sh` with the kernel package
-  it has just built and then builds, verifies and boots the image, started by hand.
+- **A board in the nightly.** `nightly.yml` (below) proves what QEMU can: the image verifies and
+  boots to a login with no failed unit. Nothing checks a published image on a uConsole.
+
+## The nightly release
+
+`.github/workflows/nightly.yml` runs every night at 06:17 UTC, and by hand (`workflow_dispatch`,
+with `publish` off for a dry run). It builds the kernel package from `uconsole-r01-kernel-arch`
+and the series it names, this repository's root filesystem from that day's Arch RISC-V packages,
+and the card image with `uconsole-r01-image`; the image has to pass `verify-image.sh` and boot to a
+login in QEMU with no failed unit. Then it publishes the release `nightly-<UTC date>`:
+
+| file | what it is |
+|---|---|
+| `uconsole-r01-arch.img.xz` | the card image, xz-compressed |
+| `SHA256SUMS` | every file's sha256, and the uncompressed image's |
+| `uconsole-r01-arch.build-manifest.txt`, `verify-image.txt`, `qemu-boot.txt`, `qemu-serial.log` | what the image was built from, and both checks' transcripts |
+| `rootfs-arch.tar.zst`, `.packages`, `.inputs` | the root filesystem inside the image, its package versions, what it was built from |
+| `rootfs-arch.package-files.tar`, `archriscv-base.tar.zst` | what a byte-for-byte rebuild needs once the Arch RISC-V repository has moved on |
+| `linux-uconsole-r01-*.pkg.tar.zst` | the kernel package |
+
+Only the newest three nightlies are kept: an older image is its commits and a build away. The
+kernel package is the one the run builds; every other pin - the kernel's version, the board
+files' manifest, the base - has to match `provision/inputs.conf` and the image repository's
+`parts/inputs.sh`, so a change to one of those repositories moves its pins before a nightly can
+pass. While the repositories are private the workflow reads the others with read-only deploy keys
+(secrets `DEPLOY_KEY_KERNEL_ARCH`, `DEPLOY_KEY_PATCHES`, `DEPLOY_KEY_BOARD`, `DEPLOY_KEY_IMAGE`)
+and stops at its first step, naming any that is missing.
 
 ## History
 
