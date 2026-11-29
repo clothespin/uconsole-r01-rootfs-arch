@@ -44,10 +44,29 @@ export SOURCE_DATE_EPOCH
 # the kernel the image ships has Landlock.
 # Scriptlets and hooks that want a running systemd fail here and make pacman exit non-zero; that
 # is reported, and what matters is verified explicitly after each step.
+# The Arch RISC-V mirror stalls now and then ("Operation too slow. Less than 1 bytes/sec
+# transferred the last 10 seconds"): on 2026-11-28 two builds in a row failed that way, one while
+# installing and one while recording package files, with the mirror answering normally in between.
+# So a pacman call whose output shows a failed download is retried, up to three times, after 10, 20
+# and 40 s; what it already fetched stays in the cache.  Any other non-zero exit is not retried.
 PACMAN_CONF=()
 pk() {
-	local rc=0
-	pacman "${PACMAN_CONF[@]}" --noconfirm --disable-sandbox "$@" || rc=$?
+	local rc attempt delay log
+	log=$(mktemp)
+	for attempt in 0 1 2 3; do
+		rc=0
+		pacman "${PACMAN_CONF[@]}" --noconfirm --disable-sandbox "$@" 2>&1 | tee "$log" || rc=${PIPESTATUS[0]}
+		[ "$rc" -ne 0 ] || break
+		grep -q -E 'failed retrieving file|failed to retrieve some files|download library error' "$log" || break
+		if [ "$attempt" -eq 3 ]; then
+			echo "provision: pacman $1: downloads still failing after 3 retries"
+			break
+		fi
+		delay=$((10 << attempt))
+		echo "provision: pacman $1: a download failed; retry $((attempt + 1)) of 3 in ${delay}s"
+		sleep "$delay"
+	done
+	rm -f "$log"
 	[ "$rc" -eq 0 ] || echo "provision: pacman $1 exited $rc (verified below)"
 }
 
