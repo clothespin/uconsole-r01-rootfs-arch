@@ -40,8 +40,9 @@ case $SOURCE_DATE_EPOCH in *[!0-9]*) die "SOURCE_DATE_EPOCH must be whole second
 export SOURCE_DATE_EPOCH
 
 # pacman's download sandbox uses Landlock, which a container under qemu-user does not offer.
-# Switched off for this build only, on the command line: /etc/pacman.conf is not touched, and
-# the kernel the image ships has Landlock.
+# Switched off for this build only, on the command line: /etc/pacman.conf is not touched.  The
+# kernel the image ships has Landlock since 7.3.7-r01.2 - not before: this comment said so while it
+# was false, and `pacman -Sy` failed on the device (nightly-20261202).  check-rootfs.py now checks.
 # Scriptlets and hooks that want a running systemd fail here and make pacman exit non-zero; that
 # is reported, and what matters is verified explicitly after each step.
 # The Arch RISC-V mirror stalls now and then ("Operation too slow. Less than 1 bytes/sec

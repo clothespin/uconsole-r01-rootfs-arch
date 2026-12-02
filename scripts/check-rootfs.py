@@ -66,7 +66,7 @@ def main():
     names = {}            # name -> (type, mode, linkname, size)
     newest = (0, "")      # the latest mtime in the tar, and whose
     board_bad, board_seen = [], 0
-    keep = re.compile(r"^(etc/(shadow|passwd|group|machine-id|hostname|hosts|ssh/sshd_config|ssh/sshd_config\.d/.*|locale\.conf|vconsole\.conf)|var/lib/pacman/local/[^/]+/desc)$")
+    keep = re.compile(r"^(etc/(shadow|passwd|group|machine-id|hostname|hosts|ssh/sshd_config|ssh/sshd_config\.d/.*|locale\.conf|vconsole\.conf|pacman\.conf)|var/lib/pacman/local/[^/]+/desc|usr/lib/modules/[^/]+/config)$")
     with tarfile.open(fileobj=stream, mode="r|") as tf:
         for m in tf:
             name = norm(m.name)
@@ -127,6 +127,16 @@ def main():
     moddep = [n for n in names if re.fullmatch(r"usr/lib/modules/[^/]+/modules\.dep", n)]
     check("kernel", bool(kernel) and len(vmlinuz) == 1 and len(moddep) == 1,
           f"linux-uconsole-r01 {kernel or 'NOT in the pacman database'}; vmlinuz: {vmlinuz or 'none'}; modules.dep: {'yes' if moddep else 'no'}")
+
+    # pacman downloads as DownloadUser in a Landlock sandbox; a kernel without Landlock makes every
+    # `pacman -Sy` on the device fail (nightly-20261202 on the board: "Landlock is not supported by
+    # the kernel!").  The kernel package's own config says whether it has it.
+    kconf = [d for n, d in small.items() if re.fullmatch(r"usr/lib/modules/[^/]+/config", n)]
+    landlock = len(kconf) == 1 and re.search(rb"(?m)^CONFIG_SECURITY_LANDLOCK=y$", kconf[0]) is not None
+    sandbox_user = re.search(rb"(?m)^\s*DownloadUser\s*=", small.get("etc/pacman.conf", b"")) is not None
+    check("pacman's sandbox", landlock or not sandbox_user,
+          f"the kernel's config {'has' if landlock else 'does NOT have'} CONFIG_SECURITY_LANDLOCK=y; "
+          f"pacman.conf {'sets' if sandbox_user else 'does not set'} DownloadUser")
 
     shadow = {l.split(":")[0]: l.split(":") for l in small.get("etc/shadow", b"").decode().splitlines() if l}
     passwd = {l.split(":")[0]: l.split(":") for l in small.get("etc/passwd", b"").decode().splitlines() if l}

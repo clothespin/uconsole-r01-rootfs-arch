@@ -40,6 +40,9 @@ git
 kmscon
 # CommitMono Nerd Font Mono, the font the board's /etc/kmscon/kmscon.conf names
 otf-commit-mono-nerd
+# kmscon's freetype engine (an optional dependency of the kmscon package): without it kmscon fell back
+# to its built-in unifont on the board, silently ("font engine [unifont]", nightly-20261202)
+fontconfig
 # mtype: the board's uconsole-txt reads uconsole.txt off p2 before anything is mounted
 mtools
 

@@ -104,9 +104,9 @@ jobs:
           if apt-cache show qemu-system-riscv >/dev/null 2>&1; then qemu_pkg=qemu-system-riscv; fi
           echo "QEMU package: $qemu_pkg"
           sudo apt-get install -y -qq u-boot-tools dosfstools e2fsprogs device-tree-compiler zstd xz-utils \
-            fdisk parted mtools "$qemu_pkg" opensbi python3-pexpect libcap2-bin >/dev/null
+            fdisk parted mtools binutils "$qemu_pkg" opensbi python3-pexpect libcap2-bin >/dev/null
           for c in mkimage mkfs.vfat mkfs.ext4 sfdisk partprobe losetup udevadm dtc zstd xz tar \
-                   mtype mcopy qemu-system-riscv64 getcap python3 gh; do
+                   mtype mcopy readelf qemu-system-riscv64 getcap python3 gh; do
             command -v "$c" >/dev/null || { echo "::error::$c is missing"; exit 1; }
           done
           python3 -c 'import pexpect' || { echo "::error::python3-pexpect is missing"; exit 1; }
