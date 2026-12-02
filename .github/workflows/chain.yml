@@ -8,7 +8,8 @@ name: chain
 #   3. the card image - uconsole-r01-image-arch's make-image.sh in its pinned container, then
 #      verify-image.sh;
 #   4. a boot of that image in QEMU's virt machine (the Arch image repository's tests/qemu-boot.py): a
-#      login, a new password demanded, the system "running" with no failed unit;
+#      login, a new password demanded, the system "running" with no failed unit, getty@tty1 on the
+#      screen; 4b. the same with console=kmscon in uconsole.txt and a virtual display: kmsconvt@tty1;
 #   5. with `publish`, a pre-release nightly-<UTC date> (below).
 #
 # With `rebase-to` it is the rebase onto that kernel.org release.  Before anything is built,
@@ -103,9 +104,9 @@ jobs:
           if apt-cache show qemu-system-riscv >/dev/null 2>&1; then qemu_pkg=qemu-system-riscv; fi
           echo "QEMU package: $qemu_pkg"
           sudo apt-get install -y -qq u-boot-tools dosfstools e2fsprogs device-tree-compiler zstd xz-utils \
-            fdisk parted "$qemu_pkg" opensbi python3-pexpect libcap2-bin >/dev/null
+            fdisk parted mtools "$qemu_pkg" opensbi python3-pexpect libcap2-bin >/dev/null
           for c in mkimage mkfs.vfat mkfs.ext4 sfdisk partprobe losetup udevadm dtc zstd xz tar \
-                   qemu-system-riscv64 getcap python3 gh; do
+                   mtype mcopy qemu-system-riscv64 getcap python3 gh; do
             command -v "$c" >/dev/null || { echo "::error::$c is missing"; exit 1; }
           done
           python3 -c 'import pexpect' || { echo "::error::python3-pexpect is missing"; exit 1; }
@@ -355,6 +356,19 @@ jobs:
             --log qemu-serial.log 2>&1 | tee qemu-boot.txt
           test "${PIPESTATUS[0]}" = 0
 
+      - name: 4b. Boot in QEMU with console=kmscon, on a display
+        # The option a user turns on from uconsole.txt (publish plan D43), so that it cannot rot
+        # unnoticed: console=kmscon added to p2 of a copy of the image, a virtio-gpu for kmscon to
+        # draw on, the row tty1-owner wanting kmsconvt@tty1 alone and kmscon-on-display wanting kmscon
+        # to hold the DRM device.  Not the panel: QEMU has none, and nothing judges what is drawn.
+        run: |
+          set -eu
+          pw=$(sed -n 's/^ROOT_PASSWORD=//p' rootfs-arch/provision/accounts.conf)
+          UC_R01_SCRATCH="$RUNNER_TEMP" python3 image/tests/qemu-boot.py "$(ls "$PWD"/image-out/*.img)" \
+            --kernel-pkg "${{ steps.kpkg.outputs.path }}" --login "root:$pw" --timeout 1500 \
+            --set console=kmscon --display --log qemu-serial-kmscon.log 2>&1 | tee qemu-boot-kmscon.txt
+          test "${PIPESTATUS[0]}" = 0
+
       - name: 0. Rebase - push it, and tag the kernel
         # Every main must still be where this run read it: the push is a fast-forward of what was
         # built and booted, or it is nothing.  kernel-arch's tag makes its CI publish the package as a
@@ -403,6 +417,8 @@ jobs:
           cp verify.txt rel/verify-image.txt
           cp qemu-boot.txt rel/qemu-boot.txt
           cp qemu-serial.log rel/qemu-serial.log
+          cp qemu-boot-kmscon.txt rel/qemu-boot-kmscon.txt
+          cp qemu-serial-kmscon.log rel/qemu-serial-kmscon.log
           cp "${{ steps.kpkg.outputs.path }}" rel/
           cp "$stem.packages" rel/rootfs-arch.packages
           cp "$stem.inputs" rel/rootfs-arch.inputs
@@ -420,6 +436,8 @@ jobs:
           rows=$(grep -m1 '^rows: ' verify.txt | sed 's/^rows: //')
           qpass=$(grep -c '^PASS' qemu-boot.txt || true)
           qfail=$(grep -c '^FAIL' qemu-boot.txt || true)
+          kpass=$(grep -c '^PASS' qemu-boot-kmscon.txt || true)
+          kfail=$(grep -c '^FAIL' qemu-boot-kmscon.txt || true)
           c() { git -C "$1" rev-parse --short=12 HEAD; }
           rebased=""
           if [ -n "$REBASE_TO" ]; then
@@ -451,6 +469,7 @@ jobs:
           | packages | $npkg, with versions in \`rootfs-arch.packages\` |
           | image checks | verify-image.sh: $rows |
           | QEMU boot | $qpass passed, $qfail failed (\`qemu-boot.txt\`) |
+          | QEMU boot, \`console=kmscon\` | $kpass passed, $kfail failed (\`qemu-boot-kmscon.txt\`) |
           | uconsole-r01-rootfs-arch | $(c rootfs-arch) |
           | uconsole-r01-kernel-arch | $(c kernel-arch) |
           | uconsole-r01-patches | $(c series) |
@@ -503,4 +522,6 @@ jobs:
             verify.txt
             qemu-boot.txt
             qemu-serial.log
+            qemu-boot-kmscon.txt
+            qemu-serial-kmscon.log
             notes.md

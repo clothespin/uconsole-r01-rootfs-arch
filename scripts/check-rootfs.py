@@ -149,6 +149,14 @@ def main():
     not_enabled = [u for u in ENABLED if u not in wanted]
     check("services", not not_enabled, f"{len(ENABLED) - len(not_enabled)}/{len(ENABLED)} enabled" + (f"; not enabled: {not_enabled}" if not_enabled else ""))
 
+    # tty1 is the board's console generator's to decide, from uconsole.txt (publish plan D43): an
+    # enable in /etc would win over the file, and with console=kmscon give tty1 two owners.
+    tty1 = [n for n in names if re.fullmatch(r"etc/systemd/system/getty\.target\.wants/(getty|kmsconvt)@tty1\.service", n)]
+    gen = names.get("usr/lib/systemd/system-generators/uconsole-console-generator")
+    check("tty1 from uconsole.txt", not tty1 and gen is not None and gen[1] & 0o111 != 0,
+          (f"enabled in /etc: {tty1}" if tty1 else "nothing in /etc enables a login on tty1")
+          + ("; the console generator is installed" if gen is not None else "; the console generator is MISSING"))
+
     hostkeys = [n for n in names if re.fullmatch(r"etc/ssh/ssh_host_.*", n)]
     mid = names.get("etc/machine-id")
     autologin = [n for n in names if "autologin" in n and n.startswith("etc/systemd")]

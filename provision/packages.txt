@@ -3,8 +3,9 @@
 # scripts/check-execstart.sh compares the binaries board units run against it (and against the
 # pacman database of a provisioned root filesystem).
 #
-# [provision] is the set the lab cards were built with, minus the kmscon console and its font
-# (the panel runs the kernel's console; operator's decision of 2026-11-27).
+# [provision] is the set the lab cards were built with.  The screen's console is the kernel's by
+# default (operator, 2026-11-27, publish plan D33); kmscon and its font are installed too, off, for
+# console=kmscon in uconsole.txt (D43, 2026-12-02).
 # [units] are providers of a binary a board unit executes.
 # [helpers] are providers of commands the board's own scripts call. The lab cards had these as
 # loose files laid in by the image builder, owned by no package.
@@ -35,6 +36,13 @@ curl
 base-devel
 git
 
+# --- [console] kmscon, off unless uconsole.txt says console=kmscon (the board's console generator) --------
+kmscon
+# CommitMono Nerd Font Mono, the font the board's /etc/kmscon/kmscon.conf names
+otf-commit-mono-nerd
+# mtype: the board's uconsole-txt reads uconsole.txt off p2 before anything is mounted
+mtools
+
 # --- [units] ExecStart providers that provision.sh does not install --------------------------------------
 gpsd
 
@@ -52,7 +60,6 @@ logrotate
 # Not listed, deliberately:
 #   qmicli / nft / tayga / clatd - the 4G data path is RNDIS only (module personality 1e0e:9011): the
 #                         module runs PDP, NAT and DHCP itself.
-#   kmscon, otf-commit-mono-nerd - the panel console is the kernel's (see above).
 #   linux-firmware-broadcom - does not contain the three vendor files; the board repository does.
 #   wireless-regdb      - the image builder still installs its own vendored regulatory.db; this
 #                         becomes a package when the builder stops doing that.

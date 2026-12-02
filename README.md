@@ -30,7 +30,7 @@ fork of it.
 | `provision/provision.sh` | runs inside the base (under qemu-user): packages, kernel, board files, accounts, services and the refusals |
 | `provision/Dockerfile` | the three lines that run it |
 | `scripts/mkrootfs.sh` | checks the inputs, runs the build, repairs what the builder mounts over, judges the result |
-| `scripts/check-rootfs.py` | judges a tarball without unpacking it: nine checks, exit 0 only if all pass |
+| `scripts/check-rootfs.py` | judges a tarball without unpacking it: one PASS/FAIL line per check, exit 0 only if all pass |
 | `scripts/fix-rootfs-tar.py` | the repair step: `resolv.conf`, `hosts`, `hostname` and nothing left under `/run` or `/tmp` |
 | `scripts/check-execstart.sh` | checks that every binary a board unit runs is provided by the board files or by a listed package |
 | `scripts/pin-kernel.sh` | pins a kernel package in `provision/inputs.conf` (its sha256, and a comment saying what and when); the nightly's rebase runs it |
@@ -100,6 +100,9 @@ rebuilt after the repository has moved on.
   first login has to set a new one. The user is in `wheel`; the board files give `wheel` sudo.
 - Enables `systemd-networkd`, `systemd-resolved`, `systemd-timesyncd`, `iwd`, `bluetooth`, `sshd`.
   Nothing of the board's 4G stack is enabled.
+- Disables the base's `getty@tty1` (not masked): the screen's login is decided at every boot by the
+  board's console generator from `console=` in `uconsole.txt` on the card's FAT partition - the
+  kernel console by default, or kmscon, which `packages.txt` installs, off (publish plan D43).
 - Stops without a tarball if the result holds a host key, a `.ssh` directory, a non-empty
   machine-id, an autologin, a telnet unit or an sshd setting that lets root log in with a password.
 
@@ -177,6 +180,7 @@ the image has to pass `verify-image.sh` and boot to a login in QEMU with no fail
 | `uconsole-r01-arch.img.xz` | the card image, xz-compressed |
 | `SHA256SUMS` | every file's sha256, and the uncompressed image's |
 | `uconsole-r01-arch.build-manifest.txt`, `verify-image.txt`, `qemu-boot.txt`, `qemu-serial.log` | what the image was built from, and both checks' transcripts |
+| `qemu-boot-kmscon.txt`, `qemu-serial-kmscon.log` | the second QEMU boot, with `console=kmscon` in `uconsole.txt` and a virtual display |
 | `rootfs-arch.tar.zst`, `.packages`, `.inputs` | the root filesystem inside the image, its package versions, what it was built from |
 | `rootfs-arch.package-files.tar`, `archriscv-base.tar.zst` | what a byte-for-byte rebuild needs once the Arch RISC-V repository has moved on |
 | `linux-uconsole-r01-*.pkg.tar.zst` | the kernel package |

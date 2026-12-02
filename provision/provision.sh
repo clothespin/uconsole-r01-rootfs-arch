@@ -162,6 +162,18 @@ systemctl enable "${enable[@]}"
 for u in "${enable[@]}"; do
 	[ "$(systemctl is-enabled "$u" 2>/dev/null)" = enabled ] || die "$u is not enabled"
 done
+# tty1, the screen's login, is enabled by nothing here: the board's uconsole-console-generator
+# wants getty@tty1 or kmsconvt@tty1 at every boot, as console= in uconsole.txt on p2 says (publish
+# plan D43).  The base enables getty@tty1 (Arch's systemd.install), and an enable in /etc wins
+# over the file - with console=kmscon it would also give tty1 two owners.  Disabled, not masked:
+# kmscon's OnFailure=getty@tty1 is the way back to a login.
+systemctl disable --quiet getty@tty1.service
+for u in getty@tty1.service kmsconvt@tty1.service; do
+	[ ! -e "/etc/systemd/system/getty.target.wants/$u" ] && [ ! -L "/etc/systemd/system/getty.target.wants/$u" ] ||
+		die "$u is still enabled in /etc: uconsole.txt could not decide tty1"
+done
+[ -x /usr/lib/systemd/system-generators/uconsole-console-generator ] || die "the board's console generator is missing"
+command -v mtype >/dev/null || die "mtools is missing: the console generator cannot read uconsole.txt"
 
 say "the package files this root filesystem is made of"
 # Every installed package that a repository has - the base tarball's included, which pacman fetches
