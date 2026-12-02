@@ -1,0 +1,506 @@
+name: chain
+
+# The whole build chain, once, for nightly.yml (which says what a run means and when it publishes):
+#   1. the kernel package - uconsole-r01-kernel-arch, with the series of uconsole-r01-patches at the
+#      commit it names (its ci/use-series.sh and ci/build.sh), cached by what it is built from;
+#   2. the root filesystem - scripts/mkrootfs.sh: the Arch RISC-V base, that day's packages from the
+#      Arch RISC-V repository, the kernel package and the board files of uconsole-r01-board;
+#   3. the card image - uconsole-r01-image-arch's make-image.sh in its pinned container, then
+#      verify-image.sh;
+#   4. a boot of that image in QEMU's virt machine (the Arch image repository's tests/qemu-boot.py): a
+#      login, a new password demanded, the system "running" with no failed unit;
+#   5. with `publish`, a pre-release nightly-<UTC date> (below).
+#
+# With `rebase-to` it is the rebase onto that kernel.org release.  Before anything is built,
+# kernel-arch's tools/bump-upstream.sh moves the kernel package to it (a signed tarball; a commit in
+# the checkout); once the package is built, the image and root filesystem repositories' own
+# scripts/pin-kernel.sh pin it and the patches repository records the release in
+# compat/upstream-versions.txt (commits too).  Everything after that is built from exactly the
+# commits that would be pushed, and only when the image verified and booted are they pushed - with
+# `push` - and kernel-arch tagged v<kernel release>, which its CI turns into a pre-release.
+#
+# The kernel package is the one this run builds, and the root filesystem and image builds are told
+# its hash (UC_R01_KERNEL_PKG_SHA256). Every other input - the kernel's version, the board files'
+# manifest, the base - has to match the pins in provision/inputs.conf and in the Arch image
+# repository's parts/inputs.sh, which the rebase moves and any other change moves by hand.
+#
+# What a green run does not prove: anything about the board. QEMU has no panel, Wi-Fi chip, modem or
+# USB gadget, and the release notes say so.
+#
+# While the repositories are private, the others are read with deploy keys (secrets
+# DEPLOY_KEY_<REPOSITORY>); kernel-arch's, image's and patches' may write, for the rebase's push.
+
+on:
+  workflow_call:
+    inputs:
+      rebase-to:
+        description: A kernel.org release to rebase the kernel package onto first; empty for none
+        type: string
+        default: ''
+      push:
+        description: Push a rebase whose image verified and booted
+        type: boolean
+        default: false
+      publish:
+        description: Publish the image as a pre-release (never an unpushed rebase)
+        type: boolean
+        default: false
+      label:
+        description: Names this run's records artifact (a workflow run may call this twice)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  chain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    permissions:
+      contents: write   # the release, deleting old pre-releases, and the rebase's push of this repository
+    env:
+      REBASE_TO: ${{ inputs.rebase-to }}
+      # A rebase that was not pushed is not published: its image names commits nobody can fetch.
+      PUBLISH: ${{ inputs.publish && (inputs.rebase-to == '' || inputs.push) }}
+      HAVE_KEY_KERNEL_ARCH: ${{ secrets.DEPLOY_KEY_KERNEL_ARCH != '' }}
+      HAVE_KEY_PATCHES: ${{ secrets.DEPLOY_KEY_PATCHES != '' }}
+      HAVE_KEY_BOARD: ${{ secrets.DEPLOY_KEY_BOARD != '' }}
+      HAVE_KEY_IMAGE: ${{ secrets.DEPLOY_KEY_IMAGE != '' }}
+    steps:
+      - name: The other repositories can be read
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          # Asked of the API: a scheduled run's event carries no repository object to read it from.
+          private=$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)
+          if [ "$private" != true ]; then echo "public: the other repositories are read without keys"; exit 0; fi
+          missing=""
+          for k in KERNEL_ARCH PATCHES BOARD IMAGE; do
+            v=HAVE_KEY_$k
+            [ "${!v}" = true ] || missing="$missing DEPLOY_KEY_$k"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::this repository is private and lacks the secret(s)$missing - add a deploy key to each repository named and its private half here, or make the repositories public"
+            exit 1
+          fi
+          echo "deploy keys present for kernel-arch, patches, board and image"
+
+      - name: Room on the runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
+          df -h / | tail -1
+
+      - name: Host tools
+        # What make-image.sh, verify-image.sh and tests/qemu-boot.py call, plus the firmware QEMU's
+        # virt machine starts from.
+        run: |
+          sudo apt-get update -qq
+          # Ubuntu 26.04's qemu-system-misc has no qemu-system-riscv64: newer Debian packaging gives
+          # RISC-V a package of its own.  Take that one where it exists.
+          qemu_pkg=qemu-system-misc
+          if apt-cache show qemu-system-riscv >/dev/null 2>&1; then qemu_pkg=qemu-system-riscv; fi
+          echo "QEMU package: $qemu_pkg"
+          sudo apt-get install -y -qq u-boot-tools dosfstools e2fsprogs device-tree-compiler zstd xz-utils \
+            fdisk parted "$qemu_pkg" opensbi python3-pexpect libcap2-bin >/dev/null
+          for c in mkimage mkfs.vfat mkfs.ext4 sfdisk partprobe losetup udevadm dtc zstd xz tar \
+                   qemu-system-riscv64 getcap python3 gh; do
+            command -v "$c" >/dev/null || { echo "::error::$c is missing"; exit 1; }
+          done
+          python3 -c 'import pexpect' || { echo "::error::python3-pexpect is missing"; exit 1; }
+          # -M virt boots OpenSBI from QEMU's data directory; Ubuntu ships it in the opensbi package
+          # and may not link it there.
+          fw=/usr/share/qemu/opensbi-riscv64-generic-fw_dynamic.bin
+          if [ ! -e "$fw" ]; then
+            src=$(dpkg -L opensbi | grep -m1 '/generic/fw_dynamic\.bin$')
+            [ -n "$src" ] || { echo "::error::no OpenSBI fw_dynamic.bin in the opensbi package"; exit 1; }
+            sudo ln -s "$src" "$fw"
+          fi
+          echo "QEMU $(qemu-system-riscv64 --version | head -1); OpenSBI $(readlink -f "$fw")"
+
+      - uses: actions/checkout@v4
+        with:
+          path: rootfs-arch
+          # The branch as it is now, not the commit the run started from: after a rebase has pushed,
+          # the fallback (nightly.yml) must not build what the push replaced.
+          ref: ${{ github.ref }}
+          # mkrootfs.sh dates the build by the last commit that changed what it reads
+          fetch-depth: 0
+
+      - name: uconsole-r01-kernel-arch
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/uconsole-r01-kernel-arch
+          ssh-key: ${{ secrets.DEPLOY_KEY_KERNEL_ARCH }}
+          path: kernel-arch
+          # its ci/build.sh dates the package by the last commit that changed the build's inputs
+          fetch-depth: 0
+
+      - name: Who the rebase commits as
+        # The identity of this repository's newest commit, in every repository the rebase writes: the
+        # project has one owner, and the bot's commits are theirs (no name of its own).
+        if: env.REBASE_TO != ''
+        run: |
+          set -eu
+          { echo "GIT_AUTHOR_NAME=$(git -C rootfs-arch log -1 --format=%an)"
+            echo "GIT_AUTHOR_EMAIL=$(git -C rootfs-arch log -1 --format=%ae)"
+            echo "GIT_COMMITTER_NAME=$(git -C rootfs-arch log -1 --format=%an)"
+            echo "GIT_COMMITTER_EMAIL=$(git -C rootfs-arch log -1 --format=%ae)"; } >> "$GITHUB_ENV"
+
+      - name: 0. Rebase - the kernel package onto Linux ${{ inputs.rebase-to }}
+        # A signed tarball, upstream-version, the PKGBUILD and .SRCINFO: one commit in the checkout,
+        # so the package below is built from exactly what would be pushed.
+        if: env.REBASE_TO != ''
+        env:
+          BUMP_NOTE: >-
+            Pushed by the nightly of uconsole-r01-rootfs-arch (run ${{ github.run_id }}) only after the
+            package of this commit built, went into a card image that verify-image.sh passed, and that
+            image booted in QEMU to a login and a running system with no failed unit.
+        run: kernel-arch/tools/bump-upstream.sh "$REBASE_TO"
+
+      - name: What the kernel package is built from
+        id: src
+        run: |
+          set -eu
+          echo "series=$(tr -d '[:space:]' < kernel-arch/patches/PATCHES-REV)" >> "$GITHUB_OUTPUT"
+          # The last commit that changed what the build reads (the list ci/build.sh dates the build
+          # by), not HEAD: a README change is not a new kernel.
+          echo "kernel=$(git -C kernel-arch log -1 --format=%H -- packaging ci config patches ':(exclude)*.md')" >> "$GITHUB_OUTPUT"
+          echo "source=$(sed -n 's/^\tsha256sums = //p' kernel-arch/packaging/.SRCINFO | head -1)" >> "$GITHUB_OUTPUT"
+
+      - name: uconsole-r01-patches, at that commit
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/uconsole-r01-patches
+          ref: ${{ steps.src.outputs.series }}
+          ssh-key: ${{ secrets.DEPLOY_KEY_PATCHES }}
+          path: series
+
+      - name: Kernel package, cached by what it is built from
+        id: kcache
+        uses: actions/cache@v4
+        with:
+          path: kernel-arch/packaging/linux-uconsole-r01-*.pkg.tar.zst
+          key: kernel-pkg-${{ steps.src.outputs.kernel }}-${{ steps.src.outputs.series }}
+
+      - name: Kernel source, cached by its sha256
+        if: steps.kcache.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: kernel-arch/.cache/kernel-src
+          key: kernel-src-${{ steps.src.outputs.source }}
+
+      - name: pacman's packages for the kernel build, cached by the pinned environment
+        if: steps.kcache.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: kernel-arch/.cache/pacman-pkg
+          key: arch-pkgs-kernel-${{ hashFiles('kernel-arch/ci/build-env') }}
+
+      - name: 1. Kernel package
+        if: steps.kcache.outputs.cache-hit != 'true'
+        run: |
+          set -eu
+          kernel-arch/ci/use-series.sh "$PWD/series"
+          kernel-arch/ci/build.sh
+
+      - name: The kernel package this run uses
+        id: kpkg
+        run: |
+          set -eu
+          p=$(ls "$PWD"/kernel-arch/packaging/linux-uconsole-r01-*.pkg.tar.zst)
+          sha=$(sha256sum "$p" | cut -d' ' -f1)
+          { echo "path=$p"; echo "sha=$sha"; echo "name=$(basename "$p")"; } >> "$GITHUB_OUTPUT"
+          echo "$sha  $(basename "$p") (from the cache: ${{ steps.kcache.outputs.cache-hit == 'true' }})"
+
+      - name: uconsole-r01-image-arch
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/uconsole-r01-image-arch
+          ssh-key: ${{ secrets.DEPLOY_KEY_IMAGE }}
+          path: image
+          # make-image.sh dates the image by the last commit that changed what it reads
+          fetch-depth: 0
+
+      - name: uconsole-r01-patches, main, for the rebase's record of the release
+        if: env.REBASE_TO != ''
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/uconsole-r01-patches
+          ref: main
+          ssh-key: ${{ secrets.DEPLOY_KEY_PATCHES }}
+          path: patches-main
+
+      - name: 0. Rebase - pin the new package, and record the release
+        # Commits in the checkouts, before the root filesystem and the image are built: they are
+        # dated by the last commit that changed what they read, and must be built from what is pushed.
+        if: env.REBASE_TO != ''
+        env:
+          PKG: ${{ steps.kpkg.outputs.path }}
+          SHA: ${{ steps.kpkg.outputs.sha }}
+        run: |
+          set -eu
+          full=$(tar --zstd -xOf "$PKG" .PKGINFO | sed -n 's/^pkgver = //p')
+          kc=$(git -C kernel-arch rev-parse --short=12 HEAD)
+          note="the package of uconsole-r01-kernel-arch $kc, built by the nightly of uconsole-r01-rootfs-arch (run $GITHUB_RUN_ID)"
+          msg() {
+            printf '%s\n\n%s\n%s\n' "$1" \
+              "The rebase onto Linux $REBASE_TO: linux-uconsole-r01 $full, sha256 $SHA, built from kernel-arch $kc." \
+              "Pushed by the nightly (run $GITHUB_RUN_ID) only after an image with this pin verified and booted in QEMU."
+          }
+          image/scripts/pin-kernel.sh "$PKG" --note "$note"
+          git -C image commit -q -a -F <(msg "Pin linux-uconsole-r01 $full (Linux $REBASE_TO)")
+          rootfs-arch/scripts/pin-kernel.sh "$PKG" --note "$note"
+          git -C rootfs-arch commit -q -a -F <(msg "Pin linux-uconsole-r01 $full (Linux $REBASE_TO)")
+          src=$(sed -n 's/^\tsha256sums = //p' kernel-arch/packaging/.SRCINFO | head -1)
+          if ! awk -v v="$REBASE_TO" '$1 == v { found = 1 } END { exit !found }' patches-main/compat/upstream-versions.txt; then
+            printf '%-10s %s\n' "$REBASE_TO" "$src" >> patches-main/compat/upstream-versions.txt
+            git -C patches-main commit -q -a -F <(printf '%s\n\n%s\n%s\n' \
+              "compat: the series applies to Linux $REBASE_TO" \
+              "linux-$REBASE_TO.tar.xz, sha256 $src, signed (kernel-arch tools/bump-upstream.sh); the series applied unchanged and the kernel built." \
+              "Pushed by the nightly of uconsole-r01-rootfs-arch (run $GITHUB_RUN_ID) only after an image with that kernel verified and booted in QEMU.")
+          fi
+          for d in kernel-arch image rootfs-arch patches-main; do git -C "$d" log -1 --format="$d: %h %s"; done
+
+
+      - name: uconsole-r01-board
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/uconsole-r01-board
+          ssh-key: ${{ secrets.DEPLOY_KEY_BOARD }}
+          path: board
+
+      - name: The base the root filesystem starts from
+        id: base
+        run: echo "sha=$(sed -n 's/^BASE_SHA256=//p' rootfs-arch/provision/inputs.conf)" >> "$GITHUB_OUTPUT"
+
+      - name: Arch RISC-V base, cached by its sha256
+        id: basecache
+        uses: actions/cache@v4
+        with:
+          path: .cache/archriscv-base.tar.zst
+          key: archriscv-base-${{ steps.base.outputs.sha }}
+
+      - name: Arch RISC-V base, from a release when the cache has none
+        # Upstream replaces archriscv-latest.tar.zst from time to time; every release keeps the base it
+        # was built from, so the pinned one stays reachable after upstream has moved on.  Releases and
+        # pre-releases both, newest first: `gh release download` without a tag asks for the "latest"
+        # release, which a pre-release never is.
+        if: steps.basecache.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WANT: ${{ steps.base.outputs.sha }}
+        run: |
+          set -eu
+          mkdir -p .cache
+          for tag in $(gh release list --repo "$GITHUB_REPOSITORY" --limit 20 --json tagName,createdAt \
+                         --jq 'sort_by(.createdAt) | reverse | .[].tagName'); do
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern archriscv-base.tar.zst --dir .cache --clobber 2>/dev/null || continue
+            if [ "$(sha256sum .cache/archriscv-base.tar.zst | cut -d' ' -f1)" = "$WANT" ]; then
+              echo "the pinned base, from $tag"; exit 0
+            fi
+          done
+          rm -f .cache/archriscv-base.tar.zst
+          echo "no release holds the pinned base; mkrootfs.sh fetches it from upstream"
+
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: riscv64
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: 2. Root filesystem
+        env:
+          UC_R01_KERNEL_PKG_SHA256: ${{ steps.kpkg.outputs.sha }}
+        run: |
+          set -eu
+          rootfs-arch/scripts/mkrootfs.sh --base "$PWD/.cache/archriscv-base.tar.zst" --fetch-base \
+            --kernel-pkg "${{ steps.kpkg.outputs.path }}" --board "$PWD/board" \
+            --out "$PWD/rootfs-out" --scratch "$RUNNER_TEMP/scratch-rootfs"
+          df -h / | tail -1
+
+      - name: pacman's packages for the image build, cached by the pinned environment
+        uses: actions/cache@v4
+        with:
+          path: image/.cache/pacman-pkg
+          key: arch-pkgs-image-${{ hashFiles('image/parts/build-env') }}
+
+      - name: 3. Card image, in the pinned container
+        env:
+          UC_R01_KERNEL_PKG_SHA256: ${{ steps.kpkg.outputs.sha }}
+          UC_R01_PROJECTS: ${{ github.workspace }}
+        run: |
+          set -eu
+          image/scripts/make-image-in-container.sh --rootfs "$(ls "$PWD"/rootfs-out/rootfs-arch-*.tar.zst)" \
+            --kernel-pkg "${{ steps.kpkg.outputs.path }}" --overlay-repo "$PWD/board" \
+            --out "$PWD/image-out" --scratch "$RUNNER_TEMP/scratch-image"
+
+      - name: 3. verify-image
+        env:
+          UC_R01_KERNEL_PKG_SHA256: ${{ steps.kpkg.outputs.sha }}
+        run: |
+          set -eu
+          image/scripts/verify-image.sh --image "$(ls "$PWD"/image-out/*.img)" \
+            --kernel-pkg "${{ steps.kpkg.outputs.path }}" --overlay-repo "$PWD/board" \
+            --scratch "$RUNNER_TEMP/scratch-verify" 2>&1 | tee verify.txt
+          grep -q '^VERDICT: PASS' verify.txt
+
+      - name: 4. Boot in QEMU
+        run: |
+          set -eu
+          pw=$(sed -n 's/^ROOT_PASSWORD=//p' rootfs-arch/provision/accounts.conf)
+          UC_R01_SCRATCH="$RUNNER_TEMP" python3 image/tests/qemu-boot.py "$(ls "$PWD"/image-out/*.img)" \
+            --kernel-pkg "${{ steps.kpkg.outputs.path }}" --login "root:$pw" --timeout 1500 \
+            --log qemu-serial.log 2>&1 | tee qemu-boot.txt
+          test "${PIPESTATUS[0]}" = 0
+
+      - name: 0. Rebase - push it, and tag the kernel
+        # Every main must still be where this run read it: the push is a fast-forward of what was
+        # built and booted, or it is nothing.  kernel-arch's tag makes its CI publish the package as a
+        # pre-release; the push of upstream-version closes its "rebase onto" issue (watch.yml).
+        if: env.REBASE_TO != '' && inputs.push
+        id: pushed
+        env:
+          PKG: ${{ steps.kpkg.outputs.path }}
+        run: |
+          set -eu
+          kver=$(tar --zstd -tf "$PKG" | sed -n 's#^usr/lib/modules/\([^/]*\)/vmlinuz$#\1#p')
+          tag=v$kver
+          for spec in patches-main:main kernel-arch:main image:main "rootfs-arch:$GITHUB_REF_NAME"; do
+            d=${spec%%:*}; b=${spec#*:}
+            git -C "$d" fetch -q origin "$b"
+            git -C "$d" merge-base --is-ancestor FETCH_HEAD HEAD ||
+              { echo "::error::$d's $b moved while this run built; nothing pushed, the next nightly tries again"; exit 1; }
+          done
+          if git -C kernel-arch ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            echo "::error::kernel-arch already has a tag $tag; nothing pushed"; exit 1
+          fi
+          git -C kernel-arch tag -a "$tag" -m "linux-uconsole-r01 $kver: Linux $REBASE_TO, rebased by the nightly of uconsole-r01-rootfs-arch (run $GITHUB_RUN_ID)"
+          git -C patches-main push -q origin HEAD:main
+          git -C kernel-arch push -q origin HEAD:main
+          git -C kernel-arch push -q origin "refs/tags/$tag"
+          git -C image push -q origin HEAD:main
+          git -C rootfs-arch push -q origin "HEAD:$GITHUB_REF_NAME"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          for d in patches-main kernel-arch image rootfs-arch; do git -C "$d" log -1 --format="pushed $d %h %s"; done
+          echo "tagged kernel-arch $tag"
+
+      - name: 5. Release files and notes
+        id: rel
+        if: env.PUBLISH == 'true'
+        run: |
+          set -eu
+          rm -rf "$RUNNER_TEMP"/scratch-*
+          mkdir rel
+          img=$(ls image-out/*.img)
+          tarball=$(ls rootfs-out/rootfs-arch-*.tar.zst)
+          stem=${tarball%.tar.zst}
+          img_sha=$(sha256sum "$img" | cut -d' ' -f1)
+          xz -T0 -6 -c "$img" > rel/uconsole-r01-arch.img.xz
+          rm -f "$img"
+          cp image-out/*.build-manifest.txt rel/uconsole-r01-arch.build-manifest.txt
+          cp verify.txt rel/verify-image.txt
+          cp qemu-boot.txt rel/qemu-boot.txt
+          cp qemu-serial.log rel/qemu-serial.log
+          cp "${{ steps.kpkg.outputs.path }}" rel/
+          cp "$stem.packages" rel/rootfs-arch.packages
+          cp "$stem.inputs" rel/rootfs-arch.inputs
+          mv "$tarball" rel/rootfs-arch.tar.zst
+          mv "$stem.package-files.tar" rel/rootfs-arch.package-files.tar
+          cp .cache/archriscv-base.tar.zst rel/archriscv-base.tar.zst
+          ( cd rel && sha256sum -- * > SHA256SUMS && echo "$img_sha  uconsole-r01-arch.img" >> SHA256SUMS )
+          ls -l rel; df -h / | tail -1
+
+          day=$(date -u +%Y-%m-%d)
+          echo "tag=nightly-$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
+          echo "day=$day" >> "$GITHUB_OUTPUT"
+          kver=$(zstd -dc "${{ steps.kpkg.outputs.path }}" | tar -xO .PKGINFO | sed -n 's/^pkgver = //p')
+          npkg=$(grep -c . rel/rootfs-arch.packages)
+          rows=$(grep -m1 '^rows: ' verify.txt | sed 's/^rows: //')
+          qpass=$(grep -c '^PASS' qemu-boot.txt || true)
+          qfail=$(grep -c '^FAIL' qemu-boot.txt || true)
+          c() { git -C "$1" rev-parse --short=12 HEAD; }
+          rebased=""
+          if [ -n "$REBASE_TO" ]; then
+            rebased="**Kernel rebased tonight** onto Linux $REBASE_TO by this run: the series applied unchanged, and the commits it built were pushed only after this image verified and booted (kernel-arch tag \`${{ steps.pushed.outputs.tag }}\`)."
+          fi
+          cat > notes.md <<EOF
+          Arch Linux for the ClockworkPi uConsole with the R-01 module (Allwinner D1, RISC-V), built on
+          $day from every repository's main and that day's packages from the Arch RISC-V repository.
+
+          **Download** \`uconsole-r01-arch.img.xz\` and \`SHA256SUMS\`, check them with
+          \`sha256sum -c SHA256SUMS --ignore-missing\`, and write the image to a microSD card of 8 GB or
+          more - Raspberry Pi Imager and balenaEtcher take the \`.img.xz\` as it is. The install guide,
+          with the command-line way and its checks:
+          https://github.com/${GITHUB_REPOSITORY_OWNER}/uconsole-r01-docs/blob/main/content/user/install.md
+
+          **First login:** \`root\` with password \`r01uconsole\`, or \`cpi\` with \`cpi\` (in \`wheel\`, which
+          has sudo). Both passwords are public and expired: the first login makes you choose new ones.
+
+          **Pre-release: tested in QEMU, not on a uConsole.** Every night's image is verified and
+          booted in QEMU, which has no panel, Wi-Fi, modem or USB gadget. A nightly becomes a release -
+          the "Latest" on the releases page - only once it has passed the project's acceptance tests on
+          a uConsole; start from that one if you want an image someone has run on the hardware, or from
+          the newest nightly for today's packages and kernel.
+          $rebased
+
+          | | |
+          |---|---|
+          | kernel | linux-uconsole-r01 $kver |
+          | packages | $npkg, with versions in \`rootfs-arch.packages\` |
+          | image checks | verify-image.sh: $rows |
+          | QEMU boot | $qpass passed, $qfail failed (\`qemu-boot.txt\`) |
+          | uconsole-r01-rootfs-arch | $(c rootfs-arch) |
+          | uconsole-r01-kernel-arch | $(c kernel-arch) |
+          | uconsole-r01-patches | $(c series) |
+          | uconsole-r01-board | $(c board) |
+          | uconsole-r01-image-arch | $(c image) |
+
+          **Rebuilding:** with those commits, \`rootfs-arch.package-files.tar\` (the package files this
+          build installed, with their signatures) and \`archriscv-base.tar.zst\` rebuild the root
+          filesystem byte for byte after the Arch RISC-V repository has moved on - see the README of
+          uconsole-r01-rootfs-arch. Only the newest three nightly pre-releases are kept; releases stay.
+          EOF
+          cat notes.md
+
+      - name: 5. Publish as a pre-release, and keep the newest three
+        if: env.PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.rel.outputs.tag }}
+          DAY: ${{ steps.rel.outputs.day }}
+        run: |
+          set -eu
+          tag=$TAG; n=1
+          while gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; do n=$((n + 1)); tag="$TAG.$n"; done
+          # The commit the image was built from - after a rebase, the one it pushed, not the run's start.
+          gh release create "$tag" rel/* --repo "$GITHUB_REPOSITORY" --target "$(git -C rootfs-arch rev-parse HEAD)" \
+            --title "Arch Linux for the uConsole R-01, nightly $DAY" --notes-file notes.md --prerelease
+          echo "published $tag (pre-release)"
+          # Only pre-releases are pruned: a nightly promoted to a release (hardware acceptance) stays.
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,createdAt,isPrerelease \
+            --jq '[.[] | select(.isPrerelease and (.tagName | startswith("nightly-")))] | sort_by(.createdAt) | reverse | .[3:] | .[].tagName' |
+          while read -r old; do
+            gh release delete "$old" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes
+            echo "deleted $old"
+          done
+
+      - name: Records
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-records-${{ inputs.label }}
+          if-no-files-found: ignore
+          retention-days: 7
+          path: |
+            image-out/*.build-manifest.txt
+            image-out/SHA256SUMS
+            rootfs-out/*.inputs
+            rootfs-out/*.packages
+            rootfs-out/*.tar.zst.sha256
+            rootfs-out/*.log
+            verify.txt
+            qemu-boot.txt
+            qemu-serial.log
+            notes.md

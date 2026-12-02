@@ -4,10 +4,16 @@ The Arch Linux side of the uConsole R-01 root filesystem: which packages go into
 provisioner that turns the Arch RISC-V base, those packages, the kernel package and the shared
 board files into the root filesystem tarball that the image builder consumes.
 
-**Download:** Every night a card image built from this repository and its siblings is published
-as the newest release: https://github.com/clothespin/uconsole-r01-rootfs-arch/releases/latest -
-`uconsole-r01-arch.img.xz`, with `SHA256SUMS`. How to write it to a card and what to expect on
-first boot: the install guide in `uconsole-r01-docs` (`content/user/install.md`).
+**Download:** two kinds of image, both on https://github.com/clothespin/uconsole-r01-rootfs-arch/releases
+(`uconsole-r01-arch.img.xz`, with `SHA256SUMS`):
+
+- **pre-releases** (`nightly-<date>`) - built every night from this repository and its siblings,
+  verified and booted in QEMU, not run on a uConsole: today's packages and kernel;
+- **releases** - a nightly that later passed the project's acceptance tests on a uConsole; the
+  newest is https://github.com/clothespin/uconsole-r01-rootfs-arch/releases/latest.
+
+How to write it to a card and what to expect on first boot: the install guide in
+`uconsole-r01-docs` (`content/user/install.md`).
 
 It is deliberately small: everything about the *board* rather than *Arch* (udev rules, systemd
 units, helper scripts, firmware) lives in `uconsole-r01-board`, which every distribution's root
@@ -27,9 +33,11 @@ fork of it.
 | `scripts/check-rootfs.py` | judges a tarball without unpacking it: nine checks, exit 0 only if all pass |
 | `scripts/fix-rootfs-tar.py` | the repair step: `resolv.conf`, `hosts`, `hostname` and nothing left under `/run` or `/tmp` |
 | `scripts/check-execstart.sh` | checks that every binary a board unit runs is provided by the board files or by a listed package |
+| `scripts/pin-kernel.sh` | pins a kernel package in `provision/inputs.conf` (its sha256, and a comment saying what and when); the nightly's rebase runs it |
 | `provision/packages.lock` | the 199-package set measured on the root filesystem the lab cards were built from; a record, not an input |
 | `docs/GAPS.md` | what this root filesystem does, knowingly, that it should not do forever |
-| `.github/workflows/nightly.yml` | every night: kernel, root filesystem, card image, verification, a boot in QEMU, and the release |
+| `.github/workflows/nightly.yml` | every night: the rebase onto a new kernel.org release when one is out, then the chain, and the pre-release |
+| `.github/workflows/chain.yml` | the chain both of those run: kernel, root filesystem, card image, verification, a boot in QEMU |
 
 ## Building one
 
@@ -151,15 +159,18 @@ the package half is skipped and says so: 1 passed, 1 skipped.
 - **Arch packaging of the board files and a package repository.** Installed systems are to update
   with `pacman -Syu`; until that exists the image builder lays the board files itself.
 - **A board in the nightly.** `nightly.yml` (below) proves what QEMU can: the image verifies and
-  boots to a login with no failed unit. Nothing checks a published image on a uConsole.
+  boots to a login with no failed unit. A pre-release becomes a release only by the hardware
+  acceptance tests, run by hand on a uConsole; the script that does that and promotes the release
+  is not written yet.
 
-## The nightly release
+## The nightly pre-release
 
-`.github/workflows/nightly.yml` runs every night at 06:17 UTC and by hand (`workflow_dispatch`,
-with `publish` off for a dry run). It builds the kernel package from `uconsole-r01-kernel-arch`
-and the series it names, this repository's root filesystem from that day's Arch RISC-V packages,
-and the card image with `uconsole-r01-image-arch`; the image has to pass `verify-image.sh` and boot to
-a login in QEMU with no failed unit. Then it publishes the release `nightly-<UTC date>`:
+`.github/workflows/nightly.yml` runs every night at 06:17 UTC and by hand (`workflow_dispatch`:
+`publish`, `rebase`, `push` - off for a dry run that publishes nothing - and `rebase-to`). It builds
+the kernel package from `uconsole-r01-kernel-arch` and the series it names, this repository's root
+filesystem from that day's Arch RISC-V packages, and the card image with `uconsole-r01-image-arch`;
+the image has to pass `verify-image.sh` and boot to a login in QEMU with no failed unit
+(`chain.yml`). Then it publishes the **pre-release** `nightly-<UTC date>`:
 
 | file | what it is |
 |---|---|
@@ -170,13 +181,29 @@ a login in QEMU with no failed unit. Then it publishes the release `nightly-<UTC
 | `rootfs-arch.package-files.tar`, `archriscv-base.tar.zst` | what a byte-for-byte rebuild needs once the Arch RISC-V repository has moved on |
 | `linux-uconsole-r01-*.pkg.tar.zst` | the kernel package |
 
-Only the newest three nightlies are kept: an older image is its commits and a build away. The
-kernel package is the one the run builds; every other pin - the kernel's version, the board
+Only the newest three nightly pre-releases are kept: an older image is its commits and a build
+away. A nightly that has passed the hardware acceptance tests on a uConsole is turned into a
+*release*, by hand, and is never deleted here; CI does not make releases.
+
+**The rebase.** When kernel.org's latest stable release is newer than the one
+`uconsole-r01-kernel-arch` packages (`upstream-version` there), the night's chain is the rebase
+onto it. Before anything is built, kernel-arch's `tools/bump-upstream.sh` fetches the tarball,
+accepts it only with a good signature from a key its `tools/kernel-org-signers` names, and commits
+the new version to the checkout; once the package is built, `scripts/pin-kernel.sh` here and in the
+image repository pin it, and the patches repository records the release in
+`compat/upstream-versions.txt`. Everything after is built from exactly those commits, and only when
+the image has verified and booted in QEMU are they pushed, kernel-arch tagged
+`v<kernel release>` (its CI publishes the package as a pre-release) and the image published. When
+the rebase fails, nothing is pushed, the run is red and kernel-arch's "rebase onto" issue stays
+open, and the chain runs again on every repository's main so that the night still has its nightly.
+
+The kernel package is the one the run builds; every other pin - the kernel's version, the board
 files' manifest, the base - has to match `provision/inputs.conf` and the Arch image repository's
 `parts/inputs.sh`, so a change to one of those repositories moves its pins before a nightly can
-pass. While the repositories are private the workflow reads the others with read-only deploy keys
-(secrets `DEPLOY_KEY_KERNEL_ARCH`, `DEPLOY_KEY_PATCHES`, `DEPLOY_KEY_BOARD`, `DEPLOY_KEY_IMAGE`)
-and stops at its first step, naming any that is missing.
+pass (the rebase moves them itself). While the repositories are private the workflow reads the
+others with deploy keys (secrets `DEPLOY_KEY_KERNEL_ARCH`, `DEPLOY_KEY_PATCHES`, `DEPLOY_KEY_BOARD`,
+`DEPLOY_KEY_IMAGE`) - read-write for the three the rebase pushes to - and stops at its first step,
+naming any that is missing.
 
 ## History
 
