@@ -9,7 +9,8 @@ name: chain
 #      verify-image.sh;
 #   4. a boot of that image in QEMU's virt machine (the Arch image repository's tests/qemu-boot.py): a
 #      login, a new password demanded, the system "running" with no failed unit, getty@tty1 on the
-#      screen; 4b. the same with console=kmscon in uconsole.txt and a virtual display: kmsconvt@tty1;
+#      screen, and - the virtio disk being larger than the image - the root partition grown to fill
+#      it; 4b. the same with console=kmscon in uconsole.txt and a virtual display: kmsconvt@tty1;
 #   5. with `publish`, a pre-release nightly-<UTC date> (below).
 #
 # With `rebase-to` it is the rebase onto that kernel.org release.  Before anything is built,
@@ -352,7 +353,7 @@ jobs:
           set -eu
           pw=$(sed -n 's/^ROOT_PASSWORD=//p' rootfs-arch/provision/accounts.conf)
           UC_R01_SCRATCH="$RUNNER_TEMP" python3 image/tests/qemu-boot.py "$(ls "$PWD"/image-out/*.img)" \
-            --kernel-pkg "${{ steps.kpkg.outputs.path }}" --login "root:$pw" --timeout 1500 \
+            --kernel-pkg "${{ steps.kpkg.outputs.path }}" --login "root:$pw" --timeout 1500 --grow-extra-mb 8192 \
             --log qemu-serial.log 2>&1 | tee qemu-boot.txt
           test "${PIPESTATUS[0]}" = 0
 
