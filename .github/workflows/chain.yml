@@ -499,9 +499,17 @@ jobs:
             --title "Arch Linux for the uConsole R-01, nightly $DAY" --notes-file notes.md --prerelease
           echo "published $tag (pre-release)"
           # Only pre-releases are pruned: a nightly promoted to a release (hardware acceptance) stays.
-          gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,createdAt,isPrerelease \
-            --jq '[.[] | select(.isPrerelease and (.tagName | startswith("nightly-")))] | sort_by(.createdAt) | reverse | .[3:] | .[].tagName' |
+          # Sort by tag name, not createdAt: nightlies published on different days have been observed
+          # sharing one createdAt, which made the sort unreliable and once led this step to delete the
+          # release it had just published. The tag encodes the date; the guard below also never deletes
+          # the tag this run published, whatever the ordering.
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,isPrerelease \
+            --jq '[.[] | select(.isPrerelease and (.tagName | startswith("nightly-")))] | sort_by(.tagName) | reverse | .[3:] | .[].tagName' |
           while read -r old; do
+            if [ "$old" = "$tag" ]; then
+              echo "keeping $tag (published by this run)"
+              continue
+            fi
             gh release delete "$old" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes
             echo "deleted $old"
           done
