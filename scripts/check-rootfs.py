@@ -9,6 +9,7 @@ what it must not carry:
 
   - the board files are the manifest's bytes and modes, every one of them;
   - every listed package is in the pacman database, and so is the kernel, with its vmlinuz;
+  - the keyboard updater has both the kernel's CDC ACM driver and the dfu-util executable;
   - the two accounts exist, have a password, and the password is marked expired;
   - the services a card needs at boot are enabled;
   - nothing of one machine or of the lab: no host key, a zero-length machine-id, no autologin,
@@ -137,6 +138,14 @@ def main():
     check("pacman's sandbox", landlock or not sandbox_user,
           f"the kernel's config {'has' if landlock else 'does NOT have'} CONFIG_SECURITY_LANDLOCK=y; "
           f"pacman.conf {'sets' if sandbox_user else 'does not set'} DownloadUser")
+
+    # The vendor flasher needs CDC ACM to request DFU and dfu-util to transfer the image.
+    usb_acm = len(kconf) == 1 and b"CONFIG_USB_ACM=y" in kconf[0].splitlines()
+    dfu_util = names.get("usr/bin/dfu-util")
+    dfu_executable = bool(dfu_util and dfu_util[0] == "file" and dfu_util[1] & 0o111)
+    check("keyboard firmware updater", usb_acm and dfu_executable,
+          f"CONFIG_USB_ACM=y: {'yes' if usb_acm else 'no'}; "
+          f"/usr/bin/dfu-util executable: {'yes' if dfu_executable else 'no'}")
 
     shadow = {l.split(":")[0]: l.split(":") for l in small.get("etc/shadow", b"").decode().splitlines() if l}
     passwd = {l.split(":")[0]: l.split(":") for l in small.get("etc/passwd", b"").decode().splitlines() if l}

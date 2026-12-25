@@ -46,6 +46,10 @@ fontconfig
 # mtype: the board's uconsole-txt reads uconsole.txt off p2 before anything is mounted
 mtools
 
+# --- [maintenance] ClockworkPi keyboard firmware updater
+# The vendor has a RISC-V reset helper in its USB flash archive; it calls /usr/bin/dfu-util.
+dfu-util
+
 # --- [units] ExecStart providers that provision.sh does not install --------------------------------------
 gpsd
 

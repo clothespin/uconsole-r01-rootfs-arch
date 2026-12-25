@@ -39,6 +39,33 @@ fork of it.
 | `.github/workflows/nightly.yml` | every night: the rebase onto a new kernel.org release when one is out, then the chain, and the pre-release |
 | `.github/workflows/chain.yml` | the chain both of those run: kernel, root filesystem, card image, verification, a boot in QEMU |
 
+## Updating the keyboard firmware on Arch
+
+Boot `linux-uconsole-r01` 7.3.8.r01.2 or a newer build with `CONFIG_USB_ACM=y`. It
+exposes the keyboard's USB serial interface to ClockworkPi's reset helper. The
+image installs `dfu-util`; on an existing Arch installation that doesn't have it,
+use `sudo pacman -Syu dfu-util` instead of the vendor's `apt` step.
+
+Follow [ClockworkPi's USB flash instructions](https://github.com/clockworkpi/uConsole/wiki/Simple-uConsole-keyboard-flashing-tool)
+with the `uconsole_keyboard_flash.tar.gz` linked there. Use the application-only
+binary **inside** that archive. The standalone full-flash images on GitHub
+(including `uconsole.kbd.*.bin`) are not USB update images.
+
+Before running `sudo ./flash.sh`, check `ls -l /dev/serial/by-id/` for the
+ClockworkPi uConsole keyboard. If another USB serial device has the port the
+vendor script defaults to, run this from the extracted legacy bundle instead,
+replacing `<keyboard-link>` with the keyboard's entry:
+
+```sh
+sudo ./maple_upload 'serial/by-id/<keyboard-link>' 2 1EAF:0003 uconsole_keyboard.ino.bin
+```
+
+The legacy script can print `Done` even when no transfer happened. Check that
+`dfu-util` reported a completed download and that the keyboard reappears in
+`lsusb -d 1eaf:0024`. A missing-`dpkg` message from the legacy script after the
+transfer does not require installing Debian tools. Use **Fn + Space** on the
+keyboard to cycle the backlight after the update.
+
 ## Building one
 
 ```
